@@ -1,0 +1,5 @@
+/lspmux
+/lspmux.exe
+*.exe
+*.test
+/dist/
