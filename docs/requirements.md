@@ -62,7 +62,7 @@ Emacs 客户端在 [emacs/lspmux-async.el](../emacs/lspmux-async.el)（菜单、
 
 ## 非目标（现在）
 
-- 单独的 peek 窗口（跳转用编辑器已有的 xref）。T5 以外不增加自定义 LSP 方法；T5 只增加上表那些 `lspmux/*` 通知，不做通用插件 API
+- 单独的 peek 窗口（定义跳转由 Emacs 客户端处理 `lspmux/definitionResult`）。T5 以外不增加自定义 LSP 方法；T5 只增加上表那些 `lspmux/*` 通知，不做通用插件 API
 - Copilot、TabNine、Codeium 以及其它非 LSP 补全后端
 - lspmux 画候选菜单或行内灰字。LSP 候选不走行内灰字；本地词预览留在编辑器
 - 在项目仓库生成或读取 `tags` 文件；没有 `lspmux tags` 子命令

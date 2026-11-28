@@ -37,7 +37,7 @@ lspmux 接管：
 编辑器继续做：
 
 - 选择哪个 buffer 连接 lspmux（eglot 的 `eglot-server-programs`）。
-- 跳转 UI。协议里的 definition 返回位置列表；编辑器用 xref（`gd` / `M-.`）展示，不再用 `citre-peek`。
+- 跳转 UI。definition 的位置列表由 Emacs 客户端在 `lspmux/definitionResult` 里跳转（`gd` / `M-.`）。多条用 `completing-read`，不再用 `citre-peek`，也不交给 xref。
 
 Universal Ctags 是本机依赖，只在建索引 / 增量更新时调用。install 子命令不负责装 ctags。查询路径不调用 `ctags` 或 `readtags`。
 
