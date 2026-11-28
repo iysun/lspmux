@@ -730,6 +730,14 @@ impl Session {
 
 fn prepare_init_params(params: &Value) -> Value {
     let mut p = params.clone();
+    // eglot 声明 textDocument.diagnostic（pull），但 lspmux 不对编辑器公布
+    // diagnosticProvider，eglot 也就不会去拉。rust-analyzer 看到这项后改发
+    // workspace/diagnostic/refresh，eglot 没有对应处理，诊断停在第一次推送。
+    if let Some(td) = p.pointer_mut("/capabilities/textDocument") {
+        if let Some(obj) = td.as_object_mut() {
+            obj.remove("diagnostic");
+        }
+    }
     {
         // vscode-html 只有看到 snippetSupport 才声明 completionProvider。
         // 编辑器没声明时，回包在 reply_merged 里收成纯文本。
