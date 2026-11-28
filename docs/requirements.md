@@ -14,8 +14,9 @@
 | REQ-PATH-ARGV | MUST | T1 | T1 不安装语言服务器。配置里的 argv 按 PATH / 绝对路径拉起。拉起失败则跳过该上游，其余继续。 |
 | REQ-CONFIG | MUST | T1 | 用户 TOML（XDG/`%AppData%`）为主体；工作区根 `lspmux.toml` 按 `languageId` 覆盖 server 列表。无配置文件时用内置语言表（C/Python/JS/HTML/CSS/Go/Rust）。 |
 | REQ-COMPLETION | MUST | T1 | 转发 `textDocument/completion` 与 `completionItem/resolve`。resolve 必须回到产生该 item 的上游。转给上游的 initialize 固定声明 `snippetSupport`（vscode-html 否则不公布 completionProvider）。编辑器自己没声明时，把 snippet 收成纯文本再回给编辑器。 |
-| REQ-MERGE | MUST | T1 | 多上游结果按设计表合并：定义类去重、补全/codeAction 拼接、formatting/rename 只走第一个、诊断原样转发并带上上游名。 |
-| REQ-SYNC | MUST | T1 | 对编辑器声明增量同步，自留文档文本。各上游按其 `textDocumentSync` 收 Full 或 Incremental。 |
+| REQ-EMBED | MUST | T1 | `languageId` 为 `html` 时，`<script>`（无 type、module、javascript、ecmascript、babel）切成 JavaScript 发给名为 `typescript` 的上游，`<style>` 切成 CSS 发给名为 `vscode-css` 的上游。区域外换成空格、换行保留，URI 和行列号不变。`vscode-html` 收到原文。`application/json` 等不切。带 `position` 的请求按光标所在区域过滤这三路。 |
+| REQ-MERGE | MUST | T1 | 多上游结果按设计表合并：定义类去重、补全/codeAction 拼接、formatting/rename 只走第一个。同一 URI 的 `publishDiagnostics` 按上游保留最近一次，合并后再转给编辑器，并带上上游名。 |
+| REQ-SYNC | MUST | T1 | 对编辑器声明增量同步，自留文档文本。各上游按其 `textDocumentSync` 收 Full 或 Incremental。REQ-EMBED 切出来的两路例外，`didChange` 始终整篇替换。 |
 | REQ-CANCEL | MUST | T1 | `$/cancelRequest` 只发给已经收到原请求的上游。 |
 | REQ-PROGRESS | SHOULD | T1 | 上游进度 token 加上游名前缀再给编辑器，避免碰撞。 |
 | REQ-WINDOWS | SHOULD | T1 | Windows 拉起子进程带 `CREATE_NO_WINDOW`（Linux 无操作）。 |

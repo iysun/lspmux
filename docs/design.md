@@ -111,12 +111,13 @@ T1 的 `servers` 是上面 `[[server]]` 的 `name`，argv 直接拉起。T4 起�
 
 | 方法 | 发给谁 |
 |---|---|
-| 文档同步 | 全部 |
+| 文档同步 | 全部。`html` 时 `vscode-html` 收原文；名为 `vscode-css` 的上游收 `<style>` 切出来的 `css`；名为 `typescript` 的上游收 `<script>` 切出来的 `javascript`。区域外是空格，换行保留。这两路的 `didChange` 改成整篇替换 |
 | definition、hover、references、documentHighlight、typeDefinition、implementation、declaration | 全部（声明了对应 capability 的），结果合并去重 |
 | documentSymbol | 全部。任一上游返回非空就用上游的（有层级优先）；都空再用 tags（T3） |
 | codeAction、completion | 全部，列表接在一起 |
 | completionItem/resolve、codeAction/resolve | 只发给产生该 item 的上游（item.`data` 里带 lspmux 标记） |
-| formatting、rangeFormatting、rename | 只发给 `servers` 里第一个声明了该能力的。HTML 因此把 `vscode-html` 放在第一位。vscode-html / vscode-css 的 `initialization.provideFormatter` 必须为 true，否则它们不声明格式化，请求会落到 typescript，而 typescript 打不开 HTML 文档 |
+| 带 `position` 的请求（仅 `html`） | 光标在 script 里去掉 `vscode-css`，在 style 里去掉 `typescript`，其余位置这两路都去掉。其它名字的上游不过滤 |
+| formatting、rangeFormatting、rename | 只发给 `servers` 里第一个声明了该能力的。HTML 因此把 `vscode-html` 放在第一位。vscode-html / vscode-css 的 `initialization.provideFormatter` 必须为 true，否则它们不声明格式化，请求会落到 typescript。typescript 打开的是切出来的 JS，整篇替换会把 HTML 缓冲区写成那份空白文档 |
 | workspace/symbol | T1：全部上游拼接。T3：tags 索引加上游 |
 | 其它请求 | 第一个上游 |
 
@@ -151,7 +152,7 @@ T4。注册表随程序走。第一版包名：`clangd`、`pyright`、`typescrip
 
 做：
 
-- `serve`：拉起配置里的上游、文档同步、上表里的转发（含 completion）、诊断原样转发、取消和进度 token。
+- `serve`：拉起配置里的上游、文档同步、上表里的转发（含 completion）、HTML 的 script/style 切分、诊断按 URI 合并后转发、取消和进度 token。
 - 配置：内置 HTML 默认 + 用户 TOML + 可选工作区覆盖。
 - 假上游测试；Emacs HTML 条目优先 lspmux。
 
@@ -169,11 +170,11 @@ citre 可以从跳转链里拿掉的条件仍是 T3 的事。补全在 T1 已走
 
 ## Rust 的目录
 
-见 [AGENTS.md](../AGENTS.md)。帧读写和合并规则用夹具测试，不启动 Emacs。上游用 `fake_upstream` 测转发。真正接 eglot 是手工冒烟：打开 HTML 三个上游都收得到 `didOpen`。
+见 [AGENTS.md](../AGENTS.md)。帧读写、切分和合并规则用夹具测试，不启动 Emacs。上游用 `fake_upstream` 测转发。真正接 eglot 是手工冒烟：打开 HTML 时 vscode-html 收到原文，css / typescript 收到切出来的文档，`<script>` 里的未定义名字能出现在诊断里。
 
 ## 已知取舍
 
 - 对编辑器的 initialize 用合成能力，上游按语言懒启动。打开 HTML 不会拉 clangd。
-- formatting 和 rename 在多上游时只走列表里第一个声明了该能力的。HTML 里嵌的 JS 不会被 typescript 那一路格式化或重命名。
+- formatting 和 rename 在多上游时只走列表里第一个声明了该能力的。`<script>` 里的名字因此不会交给 typescript 格式化或重命名。诊断、补全、跳转会问到它。
 - `workspace/symbol` 的上游部分有超时（T3 与 tags 一起收紧）；T1 用通用聚合超时（3s），超时带着已经拿到的结果返回。
 - 补全 item 的 `data` 会被包一层 lspmux 标记，好把 resolve 送回原上游。

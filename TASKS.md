@@ -27,7 +27,8 @@
 - [x] `serve`：initialize 时拉起配置里的上游，合并能力，文档同步，按下表转发
 - [x] 默认配置覆盖 HTML：vscode-html + vscode-css + typescript-language-server（PATH 上的 argv，不装包）
 - [x] 缺失的上游跳过，剩下的继续工作
-- [x] 假上游集成测试：定义合并、补全合并、formatting 只走第一个、诊断带 source
+- [x] 假上游集成测试：定义合并、补全合并、formatting 只走第一个、诊断按 URI 合并并带 source
+- [x] HTML 的 `<script>` / `<style>` 切给 typescript / vscode-css，行列号与原文对齐
 - [x] Emacs：`init-lsp.el` 的 HTML 条目优先 `lspmux`，保留 rass / 纯 html 回退
 
 **完成定义**：
@@ -53,5 +54,5 @@
 ## 冒烟（手工，不挡 T1）
 
 - [ ] eglot 打开 `.html`，进程是 `lspmux` 不是 `rass`
-- [ ] 改 `<style>` 能收到 css 诊断；改 `<script>` 能收到 ts 诊断
+- [ ] 改 `<style>` 能收到 css 诊断；`<script>` 里的未定义名字能收到 typescript 诊断；HTML 标签上没有 css 假错误
 - [ ] 跳转 / 补全至少有一路可用

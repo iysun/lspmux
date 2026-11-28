@@ -63,8 +63,8 @@ argv = ["typescript-language-server", "--stdio"]
 [[server]]
 name = "vscode-html"
 argv = ["vscode-html-language-server", "--stdio"]
-# 不设的话它不声明 documentFormattingProvider，格式化会落到 typescript，
-# 而 typescript 没打开 HTML 文档，直接报 “document should be opened for formatting”。
+# 不设的话它不声明 documentFormattingProvider，格式化会落到 typescript。
+# typescript 打开的是切出来的 JS，整篇替换会把 HTML 缓冲区写成那份空白文档。
 initialization = { provideFormatter = true }
 
 [[server]]

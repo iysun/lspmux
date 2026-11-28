@@ -52,6 +52,7 @@ src/rpc.rs               # JSON-RPC 信封、请求 id
 src/stdio.rs             # Content-Length 帧
 src/config.rs            # TOML：languageId → argv
 src/document.rs          # 文档文本镜像、增量应用（UTF-16）
+src/embed.rs             # HTML 的 script / style 切分
 src/merge.rs             # 多上游结果合并
 src/route.rs             # 方法 → 发给谁
 src/upstream.rs          # 子进程
