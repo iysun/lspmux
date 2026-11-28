@@ -15,6 +15,36 @@
 
 本机 PATH 上装好三个 npm 语言服务器后，用 eglot 打开 HTML：诊断、定义、补全分别来自三个上游。缺二进制时记到记忆 issue，不要改 mux 去猜 `.cmd`（那是 T4）。
 
+## 下一步
+
+### T5 — 异步推送（贴近 lsp-bridge 的分工）
+
+规格：[docs/requirements.md](docs/requirements.md) 的 T5、[docs/design.md](docs/design.md) 的 T5 节。代码已接上。手工冒烟还要在 Emacs 里看一次菜单。
+
+**目标**：lspmux 在进程里等上游、合并、过滤，用通知把结果推回。编辑器发完通知就返回，回调到达再画菜单。不引入 Python，不保留 eglot 的同步补全 / hover / definition。
+
+**lspmux**：
+
+- [x] `lspmux/complete`、`cancel`、`hover`、`definition`、`resolve` 通知进；对应结果通知出，带 `tick`
+- [x] 补全在进程内合并后推一份 `items`。默认 300ms 到点用已有结果推送，`isIncomplete` 为真；`tick` 仍有效时晚到的结果可以再推一次
+- [x] 新 `tick` 或 cancel 向已发出的上游补全发 `$/cancelRequest`，过期 `tick` 不推送
+- [x] 推送前按 `prefix` 过滤。resolve 回原上游
+- [x] snippet 原样推送（不收成纯文本）。HTML script/style 切分不变
+- [x] 假上游测试覆盖慢上游、取消、script 位置不问 css。`cargo test` 通过，不启动 Emacs
+
+**Emacs 客户端**（[emacs/lspmux-async.el](emacs/lspmux-async.el)；`~/.emacs.d` 只加载它）：
+
+- [x] 模式挂在 eglot 已经拉起的 lspmux 上（不另起进程，避免文档同步做两份）。补全、hover、definition、resolve 只发通知
+- [x] `tick` 仍有效才画菜单。LSP 候选不进 eglot capf、corfu、completion-preview
+- [x] 菜单开着时先按新前缀收窄已有列表，再发新的 `lspmux/complete`
+- [x] 接受 snippet 用 yasnippet。诊断仍由 eglot 收 publishDiagnostics，flymake 空闲时画。`gd` / `gh` 走对应回调
+
+**完成定义**：
+
+- 打字时 Emacs 不在主线程上等待补全回应
+- `cargo test` 不依赖本机语言服务器、不启动 Emacs
+- 手工冒烟：HTML 里菜单能出 html/css/js 候选；一个上游变慢时，已返回的候选仍会推送
+
 ## 已完成
 
 ### T1 — LSP 聚合，替换 rass HTML

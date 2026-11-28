@@ -233,3 +233,35 @@ T3 的完成标准是 **换掉 citre**。eglot 只连 lspmux；跳转、hover、
 - formatting：配了 `[[language]].format` 就走 argv；否则多上游时只走列表里第一个声明了该能力的。rename 仍只走第一个。`<script>` 里的名字因此不会交给 typescript 重命名。诊断、补全、跳转会问到它。
 - `workspace/symbol` 的上游部分有超时（T3 与 tags 一起收紧）；T1 用通用聚合超时（3s），超时带着已经拿到的结果返回。
 - 补全 item 的 `data` 会被包一层 lspmux 标记，好把 resolve 送回原上游。
+
+## T5 异步推送
+
+请求-应答仍在：直接发 `textDocument/completion` 的编辑器还会等到合并结果。Emacs 菜单不走那条，改发下面的通知。
+
+分工对齐 lsp-bridge：等待、合并、过滤在 lspmux 进程里；编辑器只发通知、在推送到达时画菜单。lspmux 不画界面。不做 Copilot / TabNine 那类非 LSP 后端。
+
+文档同步继续用标准通知（`didOpen` / `didChange` / `didSave` / `didClose`）。下面这些改成双向通知，编辑器不得再用会等待回应的 request：
+
+| 编辑器 → lspmux | lspmux → 编辑器 | 载荷 |
+|---|---|---|
+| `lspmux/complete` | `lspmux/completion` | 进：`uri`、`position`、`tick`、`prefix`。出：`tick`、`isIncomplete`、`items` |
+| `lspmux/cancel` |  | `tick`。无推送 |
+| `lspmux/hover` | `lspmux/hoverResult` | 进：`uri`、`position`、`tick`。出：`tick`、markup 或空 |
+| `lspmux/definition` | `lspmux/definitionResult` | 进：`uri`、`position`、`tick`。出：`tick`、`Location[]` |
+| `lspmux/resolve` | `lspmux/resolveResult` | 进：`tick`、`item`。出：`tick`、`item` 或空 |
+
+`tick` 是编辑器递增的整数。推送带回同一个数。编辑器丢掉与当前 `tick` 不一致的推送。
+
+补全仍按「多个上游怎么发」的表选择上游并拼接，`isIncomplete` 取或。另外：
+
+- 聚合上限默认 **300ms**，不是通用的 3 秒。到点推送已有项，并强制 `isIncomplete: true`。相关上游都已返回则马上推。
+- 晚到的上游若该 `tick` 仍是当前补全，可以再推一次同一 `tick`，带上合并后的新列表。
+- 新 `tick` 或 `lspmux/cancel` 只取消已经发出的旧补全，规则同 `$/cancelRequest`。取消之后不再推那个 `tick`。
+- 推送前用 `prefix` 丢掉对不上的项。菜单打开后的进一步收窄由编辑器对已收到的列表做。
+- 这条链路认为编辑器支持 snippet：不把 `insertTextFormat: 2` 收成纯文本。`data` 上的 lspmux 标记保留，resolve 回原上游。
+
+hover 多路内容仍拼成一份 markup。definition 仍按 URI + 范围去重。HTML 切分在组这些请求之前完成。
+
+诊断继续用合并后的 `textDocument/publishDiagnostics`。编辑器在空闲时交给 flymake。
+
+Emacs 客户端是 [emacs/lspmux-async.el](../emacs/lspmux-async.el)。收到有效 `lspmux/completion` 再画菜单。`~/.emacs.d` 的 `init-lsp.el` 加载它，并让 LSP 候选不走 eglot 的 capf、corfu、completion-preview。继续输入时先收窄当前列表再发新的 `lspmux/complete`。接受 snippet 用 yasnippet。`gd` / `gh` 发 `lspmux/definition` 与 `lspmux/hover`，在对应推送里跳转或展示。进程本身不画界面。

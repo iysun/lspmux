@@ -653,3 +653,207 @@ async fn missing_formatter_returns_error() {
         .await;
     assert!(resp.error().is_some(), "{resp:?}");
 }
+
+fn named_pair(html_name: &str, css_name: &str, html_args: &[&str], css_args: &[&str]) -> Config {
+    let fake = fake();
+    let mut html_argv = vec![fake.clone(), "--name".into(), html_name.into()];
+    html_argv.extend(html_args.iter().map(|s| (*s).to_string()));
+    let mut css_argv = vec![fake, "--name".into(), css_name.into()];
+    css_argv.extend(css_args.iter().map(|s| (*s).to_string()));
+    Config {
+        language: vec![Language {
+            id: "html".into(),
+            servers: Some(vec![html_name.into(), css_name.into()]),
+            ..Default::default()
+        }],
+        server: vec![
+            ServerSpec {
+                name: html_name.into(),
+                argv: html_argv,
+                initialization: Value::Null,
+            },
+            ServerSpec {
+                name: css_name.into(),
+                argv: css_argv,
+                initialization: Value::Null,
+            },
+        ],
+        ..Default::default()
+    }
+}
+
+fn item_labels(msg: &Rpc) -> Vec<String> {
+    msg.params()["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| item.get("label").and_then(Value::as_str).map(str::to_string))
+        .collect()
+}
+
+async fn send_complete(c: &mut Client, tick: i64, prefix: &str, line: u64, character: u64) {
+    c.send(&Rpc::notify(
+        "lspmux/complete",
+        json!({
+            "uri": "file:///t.html",
+            "position": { "line": line, "character": character },
+            "tick": tick,
+            "prefix": prefix
+        }),
+    ))
+    .await;
+}
+
+#[tokio::test]
+async fn async_completion_filters_prefix_and_keeps_snippet() {
+    let mut c = start(named_pair(
+        "html",
+        "css",
+        &["--snippet", "html($1)"],
+        &[],
+    ))
+    .await;
+    handshake(&mut c).await;
+    send_complete(&mut c, 7, "ht", 0, 0).await;
+    let msg = c
+        .recv_until(|m| m.method() == Some("lspmux/completion"))
+        .await;
+    assert_eq!(msg.params()["tick"], 7);
+    assert_eq!(msg.params()["isIncomplete"], false);
+    let labels = item_labels(&msg);
+    assert_eq!(labels, vec!["html".to_string()], "{msg:?}");
+    let item = &msg.params()["items"][0];
+    assert_eq!(item["insertTextFormat"], 2, "{item}");
+    assert_eq!(item["insertText"], "html($1)");
+}
+
+#[tokio::test]
+async fn async_completion_budget_pushes_partial() {
+    let mut c = start(named_pair(
+        "html",
+        "css",
+        &[],
+        &["--delay-ms", "1500"],
+    ))
+    .await;
+    handshake(&mut c).await;
+    send_complete(&mut c, 3, "", 0, 0).await;
+    let msg = tokio::time::timeout(
+        Duration::from_millis(3000),
+        c.recv_until(|m| m.method() == Some("lspmux/completion")),
+    )
+    .await
+    .expect("completion budget");
+    assert_eq!(msg.params()["tick"], 3);
+    assert_eq!(msg.params()["isIncomplete"], true, "{msg:?}");
+    assert_eq!(item_labels(&msg), vec!["html".to_string()], "{msg:?}");
+}
+
+#[tokio::test]
+async fn async_cancel_does_not_push_tick() {
+    let mut c = start(named_pair(
+        "html",
+        "css",
+        &["--delay-ms", "1500"],
+        &["--delay-ms", "1500"],
+    ))
+    .await;
+    handshake(&mut c).await;
+    send_complete(&mut c, 4, "", 0, 0).await;
+    c.send(&Rpc::notify("lspmux/cancel", json!({ "tick": 4 })))
+        .await;
+    let saw = tokio::time::timeout(Duration::from_millis(700), async {
+        loop {
+            let msg = c.recv().await;
+            if msg.method() == Some("lspmux/completion")
+                && msg.params().get("tick").and_then(Value::as_i64) == Some(4)
+            {
+                return true;
+            }
+        }
+    })
+    .await;
+    assert!(saw.is_err(), "cancelled tick was pushed: {saw:?}");
+}
+
+#[tokio::test]
+async fn async_script_position_skips_vscode_css() {
+    let mut c = start(named_pair("vscode-html", "vscode-css", &[], &[])).await;
+    handshake(&mut c).await;
+    let html =
+        "<html>\n<script>\n  console.log(hello)\n</script>\n<style>\n  #a{}\n</style>\n</html>\n";
+    c.send(&Rpc::notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": "file:///t.html",
+                "languageId": "html",
+                "version": 2,
+                "text": html
+            }
+        }),
+    ))
+    .await;
+    send_complete(&mut c, 9, "", 2, 4).await;
+    let msg = c
+        .recv_until(|m| m.method() == Some("lspmux/completion") && m.params()["tick"] == 9)
+        .await;
+    assert_eq!(item_labels(&msg), vec!["vscode-html".to_string()], "{msg:?}");
+}
+
+#[tokio::test]
+async fn async_resolve_returns_to_origin() {
+    let mut c = start(named_pair("html", "css", &[], &[])).await;
+    handshake(&mut c).await;
+    send_complete(&mut c, 1, "", 0, 0).await;
+    let msg = c
+        .recv_until(|m| m.method() == Some("lspmux/completion"))
+        .await;
+    let item = msg.params()["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["label"] == "html")
+        .cloned()
+        .unwrap();
+    c.send(&Rpc::notify(
+        "lspmux/resolve",
+        json!({ "tick": 11, "item": item }),
+    ))
+    .await;
+    let resolved = c
+        .recv_until(|m| m.method() == Some("lspmux/resolveResult"))
+        .await;
+    assert_eq!(resolved.params()["tick"], 11);
+    assert_eq!(resolved.params()["item"]["documentation"], "html");
+}
+
+#[tokio::test]
+async fn async_hover_merges_markup() {
+    let mut c = start(named_pair(
+        "html",
+        "css",
+        &["--hover", "from-html"],
+        &["--hover", "from-css"],
+    ))
+    .await;
+    handshake(&mut c).await;
+    c.send(&Rpc::notify(
+        "lspmux/hover",
+        json!({
+            "uri": "file:///t.html",
+            "position": { "line": 0, "character": 0 },
+            "tick": 5
+        }),
+    ))
+    .await;
+    let msg = c
+        .recv_until(|m| m.method() == Some("lspmux/hoverResult"))
+        .await;
+    let value = msg.params()["contents"]["value"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(value.contains("from-html"), "{value}");
+    assert!(value.contains("from-css"), "{value}");
+}

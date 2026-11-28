@@ -8,6 +8,8 @@
 
 当前里程碑：**stdio LSP 聚合 + tags 索引 + argv 格式化**。Emacs 里所有 eglot 语言都只连 lspmux；按 `languageId` 懒启动上游。tags 是进程内引擎（缓存目录落盘）。没有 LSP 的语言（如 shell）用 `format` argv。`install` 还没做。
 
+**T5**（异步推送）已接到 `lspmux/*` 通知。旧的请求-应答补全还在。行为以 `docs/requirements.md` 和 `docs/design.md` 的 T5 节为准。
+
 实现语言是 **Rust**（不是设计初稿里的 Go）。
 
 ## 先读这些
@@ -62,6 +64,7 @@ src/tags.rs              # 符号索引（ctags JSON → 缓存目录 → 内存
 src/format.rs            # 非 LSP formatter：stdin/stdout argv → TextEdit
 src/serve.rs             # 对编辑器的会话
 src/bin/fake_upstream.rs # 测试用假 LSP
+emacs/lspmux-async.el    # Emacs 菜单。只发 lspmux/* 通知；进程仍由 eglot 拉起
 tests/                   # 集成测试（假上游，不启动 Emacs）
 docs/                    # 需求与设计
 ```
@@ -72,7 +75,7 @@ docs/                    # 需求与设计
 - 第一版 **不实现** `install`。配置里的 server 名对应 `argv`，用 PATH 或绝对路径拉起。T3 tags 已接入：进程内引擎，缓存目录落盘，不写仓库 `tags` 文件，查询不调用 `readtags`。**不要给工具链 sysroot / 依赖缓存自动建 tags**。自动索引默认关，编辑器传 `initializationOptions.autoIndex` 或发 `lspmux/index`。非 LSP 格式化是 `[[language]].format` argv（不是假 LSP 上游）；**配了就盖过上游 formatting**。overlay 只改 `format` 时不要把 `servers` 清掉。
 - 替换 rass 就必须转发 **completion**（含 `completionItem/resolve` 回原上游）。这是相对初稿「第一版不做补全」的明确偏离，见需求 REQ-COMPLETION。
 - 合并规则改之前先改 `docs/design.md` 对应表，再改 `merge.rs` / `route.rs`，并补测试。
-- 接 eglot 只动 `user-lisp/init-lsp.el` 的 `eglot-server-programs`（全部 mode 指向 `lspmux`）。
+- Emacs 客户端是 `emacs/lspmux-async.el`。`~/.emacs.d` 只加载它，并让 eglot 的 `eglot-server-programs` 全部指向 `lspmux`。不要在 emacs 配置里再写一份菜单。
 - 不要把本机绝对路径写进默认配置；测试里用 `CARGO_BIN_EXE_*`。
 
 ## 怎么改

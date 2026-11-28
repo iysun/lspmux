@@ -10,6 +10,8 @@ cargo install --path . --bin lspmux
 # Emacs 配置把本仓钉在 vendor/lspmux submodule；那边 cargo install --path vendor/lspmux
 ```
 
+Emacs 菜单在 [emacs/lspmux-async.el](emacs/lspmux-async.el)。`init-lsp.el` 从 submodule 加载它。进程仍由 eglot 拉起。
+
 配置（没有文件时内置 HTML 三条）：
 
 - Linux：`~/.config/lspmux/config.toml`

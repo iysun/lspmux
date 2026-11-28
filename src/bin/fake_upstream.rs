@@ -26,6 +26,9 @@ struct Args {
     formatting: bool,
     #[arg(long, default_value_t = 2)]
     sync: i64,
+    /// 只拖住补全回应，用来测异步聚合上限。
+    #[arg(long, default_value_t = 0)]
+    delay_ms: u64,
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -70,6 +73,9 @@ async fn main() {
                     )
                 }
                 "textDocument/completion" if args.completion => {
+                    if args.delay_ms > 0 {
+                        tokio::time::sleep(std::time::Duration::from_millis(args.delay_ms)).await;
+                    }
                     let label = args.label.clone().unwrap_or_else(|| args.name.clone());
                     let mut item = json!({
                         "label": label,

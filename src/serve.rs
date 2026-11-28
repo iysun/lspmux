@@ -22,6 +22,7 @@ use crate::upstream::{self, Spawned, UpstreamEvent};
 
 const INIT_TIMEOUT: Duration = Duration::from_secs(15);
 const AGG_TIMEOUT: Duration = Duration::from_millis(3000);
+const COMPLETE_BUDGET: Duration = Duration::from_millis(300);
 
 enum Event {
     Editor(Rpc),
@@ -32,6 +33,21 @@ enum Event {
         id: RequestId,
         result: std::result::Result<Value, String>,
     },
+    CompleteBudget(RequestId),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AsyncKind {
+    Complete,
+    Hover,
+    Definition,
+    Resolve,
+}
+
+struct AsyncCall {
+    tick: i64,
+    kind: AsyncKind,
+    prefix: String,
 }
 
 struct Upstream {
@@ -74,6 +90,10 @@ struct Session {
     commands: HashMap<String, String>,
     index: Option<Index>,
     auto_index: bool,
+    next_async: i64,
+    async_calls: HashMap<RequestId, AsyncCall>,
+    /// 当前补全的内部请求 id。新 tick 到来时取消它。
+    active_complete: Option<RequestId>,
 }
 
 pub async fn run(config: Config) -> Result<()> {
@@ -143,6 +163,9 @@ where
         commands: HashMap::new(),
         index: None,
         auto_index: false,
+        next_async: 1,
+        async_calls: HashMap::new(),
+        active_complete: None,
     };
 
     loop {
@@ -156,6 +179,7 @@ where
                     Some(Event::Editor(msg)) => session.on_editor(msg),
                     Some(Event::InitTimeout) => session.on_init_timeout(),
                     Some(Event::AggTimeout(id)) => session.on_agg_timeout(id),
+                    Some(Event::CompleteBudget(id)) => session.on_complete_budget(id),
                     Some(Event::FormatDone { id, result }) => session.on_format_done(id, result),
                 }
             }
@@ -279,14 +303,16 @@ impl Session {
             "initialized" => {}
             "$/cancelRequest" => {
                 if let Some(id) = params.get("id").and_then(RequestId::from_value) {
-                    if let Some(inf) = self.inflight.remove(&id) {
-                        let msg = Rpc::notify("$/cancelRequest", json!({ "id": id.to_value() }));
-                        for name in inf.remaining {
-                            self.send_up(&name, msg.clone());
-                        }
-                    }
+                    self.cancel_inflight(&id);
                 }
             }
+            "lspmux/complete" => self.on_async_complete(params),
+            "lspmux/cancel" => self.on_async_cancel(params),
+            "lspmux/hover" => self.on_async_nav(AsyncKind::Hover, "textDocument/hover", params),
+            "lspmux/definition" => {
+                self.on_async_nav(AsyncKind::Definition, "textDocument/definition", params);
+            }
+            "lspmux/resolve" => self.on_async_resolve(params),
             "window/workDoneProgress/cancel" => {
                 if let Some(token) = params.get("token").and_then(Value::as_str) {
                     if let Some((server, rest)) = split_progress_token(token) {
@@ -690,8 +716,7 @@ impl Session {
             });
             inf.remaining.remove(name);
             if inf.remaining.is_empty() {
-                let inf = self.inflight.remove(&id).expect("inflight");
-                self.reply_merged(id, &inf.method, &inf.parts, inf.tags.as_ref());
+                self.finish_inflight(id);
             }
             return;
         }
@@ -736,11 +761,32 @@ impl Session {
     }
 
     fn on_agg_timeout(&mut self, id: RequestId) {
+        if self.async_calls.contains_key(&id) {
+            self.abandon_async(id, false);
+            return;
+        }
         let Some(inf) = self.inflight.remove(&id) else {
             return;
         };
         tracing::debug!(%id, method = %inf.method, "aggregation timeout");
         self.reply_merged(id, &inf.method, &inf.parts, inf.tags.as_ref());
+    }
+
+    fn on_complete_budget(&mut self, id: RequestId) {
+        if self.active_complete.as_ref() != Some(&id) {
+            return;
+        }
+        let Some(inf) = self.inflight.get(&id) else {
+            return;
+        };
+        if inf.remaining.is_empty() {
+            return;
+        }
+        let method = inf.method.clone();
+        let parts = inf.parts.clone();
+        let tags = inf.tags.clone();
+        // 到点先推已有项，留下还没回的上游。晚到且 tick 仍有效时再推一次。
+        self.push_async(&id, &method, &parts, tags.as_ref(), true);
     }
 
     fn on_upstream_closed(&mut self, name: &str) {
@@ -763,8 +809,7 @@ impl Session {
             if let Some(inf) = self.inflight.get_mut(&id) {
                 inf.remaining.remove(name);
                 if inf.remaining.is_empty() {
-                    let inf = self.inflight.remove(&id).expect("inflight");
-                    self.reply_merged(id, &inf.method, &inf.parts, inf.tags.as_ref());
+                    self.finish_inflight(id);
                 }
             }
         }
@@ -955,6 +1000,256 @@ impl Session {
         params
     }
 
+    fn on_async_complete(&mut self, params: Value) {
+        let tick = params.get("tick").and_then(Value::as_i64).unwrap_or(0);
+        let prefix = params
+            .get("prefix")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let lsp = lsp_position_params(&params);
+        self.cancel_active_complete();
+        self.begin_async(
+            AsyncKind::Complete,
+            tick,
+            prefix,
+            "textDocument/completion",
+            lsp,
+            None,
+        );
+    }
+
+    fn on_async_cancel(&mut self, params: Value) {
+        let tick = params.get("tick").and_then(Value::as_i64);
+        let Some(id) = self.active_complete.clone() else {
+            return;
+        };
+        let current = self.async_calls.get(&id).map(|c| c.tick);
+        if tick.is_none() || tick == current {
+            self.cancel_active_complete();
+        }
+    }
+
+    fn on_async_nav(&mut self, kind: AsyncKind, method: &str, params: Value) {
+        let tick = params.get("tick").and_then(Value::as_i64).unwrap_or(0);
+        let lsp = lsp_position_params(&params);
+        self.begin_async(kind, tick, String::new(), method, lsp, None);
+    }
+
+    fn on_async_resolve(&mut self, params: Value) {
+        let tick = params.get("tick").and_then(Value::as_i64).unwrap_or(0);
+        let Some(mut item) = params.get("item").cloned() else {
+            self.notify_resolve(tick, Value::Null);
+            return;
+        };
+        let Some((server, orig)) = self.take_stash(&item) else {
+            self.notify_resolve(tick, Value::Null);
+            return;
+        };
+        if orig.is_null() {
+            item.as_object_mut().map(|o| o.remove("data"));
+        } else {
+            item["data"] = orig;
+        }
+        self.begin_async(
+            AsyncKind::Resolve,
+            tick,
+            String::new(),
+            "completionItem/resolve",
+            item,
+            Some(vec![server]),
+        );
+    }
+
+    fn begin_async(
+        &mut self,
+        kind: AsyncKind,
+        tick: i64,
+        prefix: String,
+        method: &str,
+        params: Value,
+        names: Option<Vec<String>>,
+    ) {
+        let tags = self.tags_result(method, &params);
+        let names = names.unwrap_or_else(|| self.route_names(method, &params));
+        let id = RequestId::String(format!("lspmux-async-{}", self.next_async));
+        self.next_async += 1;
+        self.async_calls.insert(
+            id.clone(),
+            AsyncCall {
+                tick,
+                kind,
+                prefix,
+            },
+        );
+        if kind == AsyncKind::Complete {
+            self.active_complete = Some(id.clone());
+        }
+        if names.is_empty() {
+            self.push_async(&id, method, &[], tags.as_ref(), false);
+            self.async_calls.remove(&id);
+            if self.active_complete.as_ref() == Some(&id) {
+                self.active_complete = None;
+            }
+            return;
+        }
+        self.inflight.insert(
+            id.clone(),
+            Inflight {
+                method: method.to_string(),
+                remaining: names.iter().cloned().collect(),
+                parts: Vec::new(),
+                tags,
+            },
+        );
+        let tx = self.event_tx.clone();
+        let timeout_id = id.clone();
+        if kind == AsyncKind::Complete {
+            tokio::spawn(async move {
+                tokio::time::sleep(COMPLETE_BUDGET).await;
+                let _ = tx.send(Event::CompleteBudget(timeout_id));
+            });
+        } else {
+            tokio::spawn(async move {
+                tokio::time::sleep(AGG_TIMEOUT).await;
+                let _ = tx.send(Event::AggTimeout(timeout_id));
+            });
+        }
+        for name in &names {
+            self.send_up(name, Rpc::request(id.clone(), method, params.clone()));
+        }
+    }
+
+    fn cancel_active_complete(&mut self) {
+        let Some(id) = self.active_complete.take() else {
+            return;
+        };
+        self.async_calls.remove(&id);
+        self.cancel_inflight(&id);
+    }
+
+    fn cancel_inflight(&mut self, id: &RequestId) {
+        let Some(inf) = self.inflight.remove(id) else {
+            return;
+        };
+        let msg = Rpc::notify("$/cancelRequest", json!({ "id": id.to_value() }));
+        for name in inf.remaining {
+            self.send_up(&name, msg.clone());
+        }
+    }
+
+    fn finish_inflight(&mut self, id: RequestId) {
+        let Some(inf) = self.inflight.remove(&id) else {
+            return;
+        };
+        if self.async_calls.contains_key(&id) {
+            self.push_async(&id, &inf.method, &inf.parts, inf.tags.as_ref(), false);
+            self.async_calls.remove(&id);
+            if self.active_complete.as_ref() == Some(&id) {
+                self.active_complete = None;
+            }
+        } else {
+            self.reply_merged(id, &inf.method, &inf.parts, inf.tags.as_ref());
+        }
+    }
+
+    /// 超时放弃还没回来的上游。补全不走这里，补全到点只推局部、请求留着。
+    fn abandon_async(&mut self, id: RequestId, force_incomplete: bool) {
+        let Some(inf) = self.inflight.remove(&id) else {
+            self.async_calls.remove(&id);
+            return;
+        };
+        self.push_async(&id, &inf.method, &inf.parts, inf.tags.as_ref(), force_incomplete);
+        self.async_calls.remove(&id);
+        if self.active_complete.as_ref() == Some(&id) {
+            self.active_complete = None;
+        }
+        let msg = Rpc::notify("$/cancelRequest", json!({ "id": id.to_value() }));
+        for name in inf.remaining {
+            self.send_up(&name, msg.clone());
+        }
+    }
+
+    fn push_async(
+        &mut self,
+        id: &RequestId,
+        method: &str,
+        parts: &[PayloadItem],
+        tags: Option<&Value>,
+        force_incomplete: bool,
+    ) {
+        let (tick, kind, prefix) = {
+            let Some(call) = self.async_calls.get(id) else {
+                return;
+            };
+            if call.kind == AsyncKind::Complete && self.active_complete.as_ref() != Some(id) {
+                return;
+            }
+            (call.tick, call.kind, call.prefix.clone())
+        };
+        let mut payload = {
+            let mut merged = merge_responses(method, parts);
+            if let Some(tags) = tags {
+                merged.payload = tags::fold_tags(method, merged.payload, tags);
+            }
+            merged.payload
+        };
+        let note = match kind {
+            AsyncKind::Complete => {
+                if force_incomplete {
+                    if let Some(obj) = payload.as_object_mut() {
+                        obj.insert("isIncomplete".into(), json!(true));
+                    }
+                }
+                filter_prefix(&mut payload, &prefix);
+                let incomplete = payload
+                    .get("isIncomplete")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let items = payload.get("items").cloned().unwrap_or_else(|| json!([]));
+                Rpc::notify(
+                    "lspmux/completion",
+                    json!({
+                        "tick": tick,
+                        "isIncomplete": incomplete,
+                        "items": items,
+                    }),
+                )
+            }
+            AsyncKind::Hover => {
+                let contents = payload.get("contents").cloned().unwrap_or(Value::Null);
+                Rpc::notify(
+                    "lspmux/hoverResult",
+                    json!({ "tick": tick, "contents": contents }),
+                )
+            }
+            AsyncKind::Definition => {
+                let locations = match &payload {
+                    Value::Array(_) => payload,
+                    Value::Object(_) => json!([payload]),
+                    _ => json!([]),
+                };
+                Rpc::notify(
+                    "lspmux/definitionResult",
+                    json!({ "tick": tick, "locations": locations }),
+                )
+            }
+            AsyncKind::Resolve => {
+                Rpc::notify("lspmux/resolveResult", json!({ "tick": tick, "item": payload }))
+            }
+        };
+        self.to_editor.send(note).ok();
+    }
+
+    fn notify_resolve(&self, tick: i64, item: Value) {
+        self.to_editor
+            .send(Rpc::notify(
+                "lspmux/resolveResult",
+                json!({ "tick": tick, "item": item }),
+            ))
+            .ok();
+    }
+
     fn reply_merged(
         &self,
         id: RequestId,
@@ -1037,6 +1332,36 @@ impl Session {
             _ => None,
         }
     }
+}
+
+fn lsp_position_params(params: &Value) -> Value {
+    let uri = params.get("uri").cloned().unwrap_or(Value::Null);
+    let position = params
+        .get("position")
+        .cloned()
+        .unwrap_or_else(|| json!({ "line": 0, "character": 0 }));
+    json!({
+        "textDocument": { "uri": uri },
+        "position": position,
+    })
+}
+
+fn filter_prefix(payload: &mut Value, prefix: &str) {
+    if prefix.is_empty() {
+        return;
+    }
+    let Some(items) = payload.get_mut("items").and_then(Value::as_array_mut) else {
+        return;
+    };
+    let prefix = prefix.to_lowercase();
+    items.retain(|item| {
+        let text = item
+            .get("filterText")
+            .and_then(Value::as_str)
+            .or_else(|| item.get("label").and_then(Value::as_str))
+            .unwrap_or("");
+        text.to_lowercase().starts_with(&prefix)
+    });
 }
 
 fn position_kind(params: &Value, text: &str) -> Option<RegionKind> {
