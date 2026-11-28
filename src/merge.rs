@@ -1,0 +1,433 @@
+use serde_json::{Value, json};
+
+use crate::rpc::Rpc;
+
+#[derive(Debug, Clone)]
+pub struct PayloadItem {
+    pub server: String,
+    pub payload: Value,
+    pub is_error: bool,
+}
+
+pub fn merge_responses(method: &str, items: &[PayloadItem]) -> RpcMerge {
+    if items.is_empty() {
+        return RpcMerge::ok(empty_result(method));
+    }
+    if items.iter().all(|i| i.is_error) {
+        return RpcMerge::err(items[0].payload.clone());
+    }
+    let ok: Vec<&PayloadItem> = items
+        .iter()
+        .filter(|i| !i.is_error && !payload_is_empty(&i.payload))
+        .collect();
+    if ok.is_empty() {
+        let any_ok = items.iter().find(|i| !i.is_error);
+        if let Some(item) = any_ok {
+            return RpcMerge::ok(item.payload.clone());
+        }
+        return RpcMerge::ok(empty_result(method));
+    }
+    if ok.len() == 1 {
+        return RpcMerge::ok(ok[0].payload.clone());
+    }
+
+    let payload = match method {
+        "initialize" => merge_initialize(ok.as_slice()),
+        "textDocument/definition"
+        | "textDocument/typeDefinition"
+        | "textDocument/implementation"
+        | "textDocument/declaration"
+        | "textDocument/references"
+        | "textDocument/documentHighlight" => merge_locations(ok.as_slice()),
+        "textDocument/hover" => merge_hovers(ok.as_slice()),
+        "textDocument/completion" => merge_completions(ok.as_slice()),
+        "textDocument/codeAction" | "workspace/symbol" => concat_arrays(ok.as_slice()),
+        "textDocument/documentSymbol" => first_non_empty_symbols(ok.as_slice()),
+        "shutdown" => Value::Null,
+        _ => ok[0].payload.clone(),
+    };
+    RpcMerge::ok(payload)
+}
+
+pub struct RpcMerge {
+    pub payload: Value,
+    pub is_error: bool,
+}
+
+impl RpcMerge {
+    fn ok(payload: Value) -> Self {
+        Self {
+            payload,
+            is_error: false,
+        }
+    }
+    fn err(payload: Value) -> Self {
+        Self {
+            payload,
+            is_error: true,
+        }
+    }
+
+    pub fn into_rpc(self, id: crate::rpc::RequestId) -> Rpc {
+        if self.is_error {
+            Rpc::response_err(id, self.payload)
+        } else {
+            Rpc::response_ok(id, self.payload)
+        }
+    }
+}
+
+pub fn empty_result(method: &str) -> Value {
+    match method {
+        "textDocument/codeAction"
+        | "workspace/symbol"
+        | "textDocument/documentSymbol"
+        | "textDocument/references"
+        | "textDocument/documentHighlight" => json!([]),
+        "textDocument/completion" => json!({ "isIncomplete": false, "items": [] }),
+        _ => Value::Null,
+    }
+}
+
+fn payload_is_empty(v: &Value) -> bool {
+    match v {
+        Value::Null => true,
+        Value::Array(a) => a.is_empty(),
+        Value::Object(o) => {
+            if let Some(items) = o.get("items") {
+                items.as_array().is_some_and(Vec::is_empty) && o.get("contents").is_none()
+            } else if let Some(contents) = o.get("contents") {
+                markup_is_empty(contents)
+            } else {
+                o.is_empty()
+            }
+        }
+        Value::String(s) => s.is_empty(),
+        _ => false,
+    }
+}
+
+fn markup_is_empty(contents: &Value) -> bool {
+    match contents {
+        Value::String(s) => s.is_empty(),
+        Value::Array(a) => a.is_empty(),
+        Value::Object(o) => o
+            .get("value")
+            .and_then(Value::as_str)
+            .is_none_or(str::is_empty),
+        _ => true,
+    }
+}
+
+fn merge_initialize(items: &[&PayloadItem]) -> Value {
+    let mut caps = json!({});
+    let mut names = Vec::new();
+    let mut versions = Vec::new();
+    let mut sync_kinds = Vec::new();
+    for item in items {
+        if let Some(c) = item.payload.get("capabilities") {
+            merge_caps(&mut caps, c);
+        }
+        if let Some(info) = item.payload.get("serverInfo") {
+            if let Some(n) = info.get("name").and_then(Value::as_str) {
+                names.push(n.to_string());
+            }
+            if let Some(v) = info.get("version").and_then(Value::as_str) {
+                versions.push(v.to_string());
+            }
+        }
+        sync_kinds.push(sync_kind(&item.payload));
+    }
+    let chosen = if sync_kinds.contains(&2) { 2 } else { 1 };
+    match caps.get_mut("textDocumentSync") {
+        Some(Value::Object(map)) => {
+            map.insert("change".into(), json!(chosen));
+            map.entry("openClose".to_string()).or_insert(json!(true));
+        }
+        Some(Value::Number(_)) | None => {
+            caps["textDocumentSync"] = json!({ "openClose": true, "change": chosen });
+        }
+        _ => {}
+    }
+    let mut out = json!({ "capabilities": caps });
+    if !names.is_empty() {
+        out["serverInfo"] = json!({
+            "name": format!("lspmux+{}", names.join("+")),
+            "version": versions.join(","),
+        });
+    } else {
+        out["serverInfo"] = json!({
+            "name": "lspmux",
+            "version": env!("CARGO_PKG_VERSION"),
+        });
+    }
+    out
+}
+
+pub fn merge_caps(base: &mut Value, extra: &Value) {
+    let Some(obj) = extra.as_object() else {
+        return;
+    };
+    let dest = base.as_object_mut().expect("capabilities object");
+    for (k, v) in obj {
+        match dest.get(k) {
+            None | Some(Value::Null) => {
+                dest.insert(k.clone(), v.clone());
+            }
+            Some(Value::Bool(_)) if v.is_object() => {
+                dest.insert(k.clone(), v.clone());
+            }
+            Some(Value::Object(_)) if v.is_object() && k != "semanticTokensProvider" => {
+                merge_caps(dest.get_mut(k).expect("cap"), v);
+            }
+            _ => {}
+        }
+    }
+}
+
+pub fn sync_kind(init: &Value) -> i64 {
+    match init.pointer("/capabilities/textDocumentSync") {
+        Some(Value::Number(n)) => n.as_i64().unwrap_or(1),
+        Some(Value::Object(o)) => o.get("change").and_then(Value::as_i64).unwrap_or(1),
+        _ => 1,
+    }
+}
+
+fn merge_locations(items: &[&PayloadItem]) -> Value {
+    let mut out = Vec::new();
+    let mut seen = Vec::new();
+    for item in items {
+        for loc in locations_of(&item.payload) {
+            let key = location_key(&loc);
+            if !seen.iter().any(|k| k == &key) {
+                seen.push(key);
+                out.push(loc);
+            }
+        }
+    }
+    Value::Array(out)
+}
+
+fn locations_of(payload: &Value) -> Vec<Value> {
+    match payload {
+        Value::Null => Vec::new(),
+        Value::Array(a) => a.clone(),
+        Value::Object(_) => vec![payload.clone()],
+        _ => Vec::new(),
+    }
+}
+
+fn location_key(v: &Value) -> String {
+    let uri = v
+        .get("uri")
+        .or_else(|| v.get("targetUri"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let range = v
+        .get("range")
+        .or_else(|| v.get("targetSelectionRange"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    format!("{uri}:{range}")
+}
+
+fn merge_hovers(items: &[&PayloadItem]) -> Value {
+    let mut parts = Vec::new();
+    let mut range = None;
+    for item in items {
+        if range.is_none() {
+            range = item.payload.get("range").cloned();
+        }
+        if let Some(c) = item.payload.get("contents") {
+            let text = markup_to_string(c);
+            if !text.is_empty() {
+                parts.push(text);
+            }
+        }
+    }
+    if parts.is_empty() {
+        return Value::Null;
+    }
+    let mut hover = json!({
+        "contents": { "kind": "markdown", "value": parts.join("\n\n---\n\n") }
+    });
+    if let Some(r) = range {
+        hover["range"] = r;
+    }
+    hover
+}
+
+fn markup_to_string(contents: &Value) -> String {
+    match contents {
+        Value::String(s) => s.clone(),
+        Value::Array(a) => a
+            .iter()
+            .map(markup_to_string)
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n"),
+        Value::Object(o) => o
+            .get("value")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        _ => String::new(),
+    }
+}
+
+fn merge_completions(items: &[&PayloadItem]) -> Value {
+    let mut all = Vec::new();
+    let mut incomplete = false;
+    for item in items {
+        let (list, inc) = normalize_completion(&item.payload);
+        incomplete |= inc;
+        all.extend(list);
+    }
+    json!({ "isIncomplete": incomplete, "items": all })
+}
+
+fn normalize_completion(payload: &Value) -> (Vec<Value>, bool) {
+    match payload {
+        Value::Array(a) => (a.clone(), false),
+        Value::Object(o) => (
+            o.get("items")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default(),
+            o.get("isIncomplete")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        ),
+        _ => (Vec::new(), false),
+    }
+}
+
+fn concat_arrays(items: &[&PayloadItem]) -> Value {
+    let mut all = Vec::new();
+    for item in items {
+        match &item.payload {
+            Value::Array(a) => all.extend(a.clone()),
+            Value::Null => {}
+            other => all.push(other.clone()),
+        }
+    }
+    Value::Array(all)
+}
+
+fn first_non_empty_symbols(items: &[&PayloadItem]) -> Value {
+    let mut fallback = None;
+    for item in items {
+        match &item.payload {
+            Value::Array(a) if !a.is_empty() => {
+                let hierarchical = a.iter().any(|s| s.get("children").is_some());
+                if hierarchical {
+                    return item.payload.clone();
+                }
+                if fallback.is_none() {
+                    fallback = Some(item.payload.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+    fallback.unwrap_or_else(|| json!([]))
+}
+
+pub fn prefix_progress_token(server: &str, params: &mut Value) {
+    match params.get_mut("token") {
+        Some(Value::String(s)) => {
+            *s = format!("{server}/{s}");
+        }
+        Some(Value::Number(n)) => {
+            params["token"] = json!(format!("{server}/{n}"));
+        }
+        _ => {
+            if let Some(Value::String(s)) = params.pointer_mut("/value/token") {
+                *s = format!("{server}/{s}");
+            }
+        }
+    }
+}
+
+pub fn split_progress_token(token: &str) -> Option<(&str, &str)> {
+    token.split_once('/')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(server: &str, payload: Value) -> PayloadItem {
+        PayloadItem {
+            server: server.into(),
+            payload,
+            is_error: false,
+        }
+    }
+
+    #[test]
+    fn definitions_dedup() {
+        let loc = json!({"uri": "file:///a.html", "range": {"start": {"line": 1, "character": 0}, "end": {"line": 1, "character": 1}}});
+        let merged = merge_responses(
+            "textDocument/definition",
+            &[
+                item("html", loc.clone()),
+                item("css", loc.clone()),
+                item(
+                    "ts",
+                    json!({"uri": "file:///a.html", "range": {"start": {"line": 2, "character": 0}, "end": {"line": 2, "character": 1}}}),
+                ),
+            ],
+        );
+        assert_eq!(merged.payload.as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn completion_concat_or_incomplete() {
+        let merged = merge_responses(
+            "textDocument/completion",
+            &[
+                item(
+                    "html",
+                    json!({"isIncomplete": false, "items": [{"label": "div"}]}),
+                ),
+                item(
+                    "css",
+                    json!({"isIncomplete": true, "items": [{"label": "color"}]}),
+                ),
+            ],
+        );
+        assert_eq!(merged.payload["isIncomplete"], true);
+        assert_eq!(merged.payload["items"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn hover_joins_markdown() {
+        let merged = merge_responses(
+            "textDocument/hover",
+            &[
+                item(
+                    "html",
+                    json!({"contents": {"kind": "markdown", "value": "elem"}}),
+                ),
+                item("css", json!({"contents": "rule"})),
+            ],
+        );
+        let value = merged.payload["contents"]["value"].as_str().unwrap();
+        assert!(value.contains("elem"));
+        assert!(value.contains("rule"));
+    }
+
+    #[test]
+    fn all_errors_return_error() {
+        let merged = merge_responses(
+            "textDocument/hover",
+            &[PayloadItem {
+                server: "html".into(),
+                payload: json!({"code": 1, "message": "nope"}),
+                is_error: true,
+            }],
+        );
+        assert!(merged.is_error);
+    }
+}

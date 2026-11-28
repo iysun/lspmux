@@ -1,0 +1,40 @@
+# 需求
+
+编号稳定，废弃时标明 `STATUS: 废弃` 并指向替代项。实现以 MUST 为准；与 [design.md](./design.md) 冲突时先改文档再改代码。
+
+状态：`T1` = 当前里程碑（替换 rass）。未标里程碑的是后续。
+
+## 产品
+
+| ID | 级别 | 里程碑 | 陈述 |
+|----|------|--------|------|
+| REQ-MUX | MUST | T1 | lspmux 对编辑器是单个 stdio LSP server，对上游是 LSP 客户端。 |
+| REQ-STDOUT | MUST | T1 | stdout 只有 `Content-Length` LSP 帧。自身日志和上游 stderr 走 stderr。 |
+| REQ-HTML | MUST | T1 | 默认（或示例）配置把 `languageId=html` 接到 vscode-html、vscode-css、typescript-language-server 三条 argv，等价于现在的 rass `html.py`。 |
+| REQ-PATH-ARGV | MUST | T1 | T1 不安装语言服务器。配置里的 argv 按 PATH / 绝对路径拉起。拉起失败则跳过该上游，其余继续。 |
+| REQ-CONFIG | MUST | T1 | 用户 TOML（XDG/`%AppData%`）为主体；工作区根 `lspmux.toml` 按 `languageId` 覆盖 server 列表。无配置文件时用内置 HTML 默认。 |
+| REQ-COMPLETION | MUST | T1 | 转发 `textDocument/completion` 与 `completionItem/resolve`。resolve 必须回到产生该 item 的上游。相对设计初稿「第一版不做补全」的偏离：否则换不掉 rass。 |
+| REQ-MERGE | MUST | T1 | 多上游结果按设计表合并：定义类去重、补全/codeAction 拼接、formatting/rename 只走第一个、诊断原样转发并带上上游名。 |
+| REQ-SYNC | MUST | T1 | 对编辑器声明增量同步，自留文档文本。各上游按其 `textDocumentSync` 收 Full 或 Incremental。 |
+| REQ-CANCEL | MUST | T1 | `$/cancelRequest` 只发给已经收到原请求的上游。 |
+| REQ-PROGRESS | SHOULD | T1 | 上游进度 token 加上游名前缀再给编辑器，避免碰撞。 |
+| REQ-WINDOWS | SHOULD | T1 | Windows 拉起子进程带 `CREATE_NO_WINDOW`（Linux 无操作）。 |
+| REQ-NO-TAGS | MUST | T1 | T1 不读 tags、不调 ctags、不提供 `tags` 子命令。 |
+| REQ-NO-INSTALL | MUST | T1 | T1 不提供 `install` 子命令，不下载 npm/GitHub 包。 |
+| REQ-CLI-SERVE | MUST | T1 | `lspmux` 与 `lspmux serve` 都进入语言服务器。`--config` / `LSPMUX_CONFIG` 可指定 TOML。 |
+| REQ-TESTS | MUST | T1 | 帧、合并、转发有自动测试；转发测试用假上游，不依赖本机语言服务器、不启动 Emacs。 |
+| REQ-EGLOT | SHOULD | T1 | Emacs HTML `eglot-server-programs` 优先 lspmux，保留 rass 与纯 html 回退。 |
+
+## 后续（T3/T4，T1 不要做）
+
+| ID | 级别 | 陈述 |
+|----|------|------|
+| REQ-TAGS | MUST | 语义结果缺失时用 Universal Ctags 补 definition / hover / documentSymbol / workspace/symbol。 |
+| REQ-INSTALL | MUST | `lspmux install` 把注册表里的包装进自有目录，转发用绝对路径 argv。 |
+| REQ-LAZY | SHOULD | 按 `languageId` 第一次 `didOpen` 再启动对应上游。 |
+
+## 非目标（现在）
+
+- peek 界面、自定义 LSP 方法、补全与 tags 并集
+- 安装 Node / ctags / 注册表以外的 server
+- 把本仓库变成 mason 那种上百个包的市场

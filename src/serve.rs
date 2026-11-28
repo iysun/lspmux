@@ -1,0 +1,793 @@
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
+use std::time::Duration;
+
+use anyhow::Result;
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufRead, AsyncWrite};
+use tokio::sync::mpsc;
+
+use crate::config::Config;
+use crate::document::Document;
+use crate::merge::{
+    PayloadItem, empty_result, merge_responses, prefix_progress_token, split_progress_token,
+    sync_kind,
+};
+use crate::route::{Route, cap_enabled, is_doc_sync, route_request};
+use crate::rpc::{RequestId, Rpc};
+use crate::stdio::{read_message, write_message};
+use crate::upstream::{self, Spawned, UpstreamEvent};
+
+const INIT_TIMEOUT: Duration = Duration::from_secs(15);
+const AGG_TIMEOUT: Duration = Duration::from_millis(3000);
+
+enum Event {
+    Editor(Rpc),
+    EditorClosed,
+    InitTimeout,
+    AggTimeout(RequestId),
+}
+
+struct Upstream {
+    stdin: mpsc::UnboundedSender<Rpc>,
+    caps: Value,
+    sync_kind: i64,
+    _child: tokio::process::Child,
+}
+
+struct Inflight {
+    method: String,
+    remaining: HashSet<String>,
+    parts: Vec<PayloadItem>,
+}
+
+struct Session {
+    config: Config,
+    to_editor: mpsc::UnboundedSender<Rpc>,
+    event_tx: mpsc::UnboundedSender<Event>,
+    up_tx: mpsc::UnboundedSender<UpstreamEvent>,
+    upstreams: HashMap<String, Upstream>,
+    ready: bool,
+    pending_init: HashSet<String>,
+    init_parts: Vec<PayloadItem>,
+    editor_init_id: Option<RequestId>,
+    queued: VecDeque<Rpc>,
+    documents: HashMap<String, Document>,
+    inflight: HashMap<RequestId, Inflight>,
+    to_client_reqs: HashMap<RequestId, (String, RequestId)>,
+    next_remap: i64,
+    stash: HashMap<u64, (String, Value)>,
+    next_stash: u64,
+    commands: HashMap<String, String>,
+}
+
+pub async fn run(config: Config) -> Result<()> {
+    let stdin = tokio::io::BufReader::new(tokio::io::stdin());
+    let stdout = tokio::io::stdout();
+    run_with_io(config, stdin, stdout).await
+}
+
+pub async fn run_with_io<R, W>(config: Config, mut reader: R, mut writer: W) -> Result<()>
+where
+    R: AsyncBufRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    let (event_tx, mut event_rx) = mpsc::unbounded_channel();
+    let (to_editor, mut editor_out) = mpsc::unbounded_channel::<Rpc>();
+    let (up_tx, mut up_rx) = mpsc::unbounded_channel::<UpstreamEvent>();
+
+    tokio::spawn(async move {
+        while let Some(msg) = editor_out.recv().await {
+            if let Err(err) = write_message(&mut writer, &msg).await {
+                tracing::error!(%err, "writing to editor");
+                break;
+            }
+        }
+    });
+
+    let editor_events = event_tx.clone();
+    tokio::spawn(async move {
+        loop {
+            match read_message(&mut reader).await {
+                Ok(Some(msg)) => {
+                    if editor_events.send(Event::Editor(msg)).is_err() {
+                        break;
+                    }
+                }
+                Ok(None) => {
+                    let _ = editor_events.send(Event::EditorClosed);
+                    break;
+                }
+                Err(err) => {
+                    tracing::error!(%err, "reading from editor");
+                    let _ = editor_events.send(Event::EditorClosed);
+                    break;
+                }
+            }
+        }
+    });
+
+    let mut session = Session {
+        config,
+        to_editor,
+        event_tx,
+        up_tx,
+        upstreams: HashMap::new(),
+        ready: false,
+        pending_init: HashSet::new(),
+        init_parts: Vec::new(),
+        editor_init_id: None,
+        queued: VecDeque::new(),
+        documents: HashMap::new(),
+        inflight: HashMap::new(),
+        to_client_reqs: HashMap::new(),
+        next_remap: 1,
+        stash: HashMap::new(),
+        next_stash: 1,
+        commands: HashMap::new(),
+    };
+
+    loop {
+        tokio::select! {
+            ev = event_rx.recv() => {
+                match ev {
+                    None | Some(Event::EditorClosed) => {
+                        session.kill_all();
+                        break;
+                    }
+                    Some(Event::Editor(msg)) => session.on_editor(msg),
+                    Some(Event::InitTimeout) => session.on_init_timeout(),
+                    Some(Event::AggTimeout(id)) => session.on_agg_timeout(id),
+                }
+            }
+            up = up_rx.recv() => {
+                match up {
+                    None => {}
+                    Some(UpstreamEvent::Closed { name }) => {
+                        tracing::warn!(server = %name, "upstream closed");
+                        session.on_upstream_closed(&name);
+                    }
+                    Some(UpstreamEvent::Message { name, msg }) => {
+                        session.on_upstream(&name, msg);
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+impl Session {
+    fn on_editor(&mut self, msg: Rpc) {
+        if !self.ready && msg.method() != Some("initialize") {
+            self.queued.push_back(msg);
+            return;
+        }
+        if msg.is_request() {
+            let id = msg.id().expect("request id");
+            let method = msg.method().unwrap_or("").to_string();
+            self.on_editor_request(id, method, msg.params());
+        } else if msg.is_notification() {
+            self.on_editor_notification(msg.method().unwrap_or(""), msg.params());
+        } else if msg.is_response() {
+            if let Some(id) = msg.id() {
+                self.on_editor_response(id, msg);
+            }
+        }
+    }
+
+    fn on_editor_request(&mut self, id: RequestId, method: String, mut params: Value) {
+        tracing::debug!(%method, %id, "editor request");
+        match method.as_str() {
+            "initialize" => {
+                self.begin_initialize(id, params);
+                return;
+            }
+            "shutdown" => {
+                let names: Vec<_> = self.upstreams.keys().cloned().collect();
+                self.dispatch(id, method, params, names);
+                return;
+            }
+            "completionItem/resolve" | "codeAction/resolve" => {
+                if let Some((server, orig)) = self.take_stash(&params) {
+                    if !orig.is_null() {
+                        params["data"] = orig;
+                    } else {
+                        params.as_object_mut().map(|o| o.remove("data"));
+                    }
+                    self.dispatch(id, method, params, vec![server]);
+                    return;
+                }
+            }
+            "workspace/executeCommand" => {
+                if let Some(cmd) = params.get("command").and_then(Value::as_str) {
+                    if let Some(server) = self.commands.get(cmd).cloned() {
+                        self.dispatch(id, method, params, vec![server]);
+                        return;
+                    }
+                }
+            }
+            _ => {}
+        }
+        let names = self.route_names(&method, &params);
+        if names.is_empty() {
+            self.to_editor
+                .send(Rpc::response_ok(id, empty_result(&method)))
+                .ok();
+            return;
+        }
+        self.dispatch(id, method, params, names);
+    }
+
+    fn on_editor_notification(&mut self, method: &str, params: Value) {
+        tracing::debug!(method, "editor note");
+        match method {
+            "exit" => {
+                for name in self.upstreams.keys().cloned().collect::<Vec<_>>() {
+                    self.send_up(&name, Rpc::notify("exit", Value::Null));
+                }
+                self.kill_all();
+            }
+            "initialized" => {}
+            "$/cancelRequest" => {
+                if let Some(id) = params.get("id").and_then(RequestId::from_value) {
+                    if let Some(inf) = self.inflight.remove(&id) {
+                        let msg = Rpc::notify("$/cancelRequest", json!({ "id": id.to_value() }));
+                        for name in inf.remaining {
+                            self.send_up(&name, msg.clone());
+                        }
+                    }
+                }
+            }
+            "window/workDoneProgress/cancel" => {
+                if let Some(token) = params.get("token").and_then(Value::as_str) {
+                    if let Some((server, rest)) = split_progress_token(token) {
+                        let mut p = params.clone();
+                        p["token"] = json!(rest);
+                        self.send_up(server, Rpc::notify(method, p));
+                    }
+                }
+            }
+            m if is_doc_sync(m) => self.on_doc_sync(m, params),
+            _ => {
+                for name in self.upstreams.keys().cloned().collect::<Vec<_>>() {
+                    self.send_up(&name, Rpc::notify(method, params.clone()));
+                }
+            }
+        }
+    }
+
+    fn on_doc_sync(&mut self, method: &str, params: Value) {
+        match method {
+            "textDocument/didOpen" => {
+                if let Some(doc) = Document::open(&params) {
+                    let lang = doc.language_id.clone();
+                    let uri = doc.uri.clone();
+                    self.documents.insert(uri.clone(), doc);
+                    self.fanout_doc(method, &params, &lang, Some(&uri));
+                }
+            }
+            "textDocument/didChange" => {
+                if let Some(uri) = params
+                    .pointer("/textDocument/uri")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                {
+                    if let Some(doc) = self.documents.get_mut(&uri) {
+                        doc.apply_did_change(&params);
+                    }
+                    let lang = self
+                        .documents
+                        .get(&uri)
+                        .map(|d| d.language_id.clone())
+                        .unwrap_or_default();
+                    self.fanout_doc(method, &params, &lang, Some(&uri));
+                }
+            }
+            "textDocument/didClose" => {
+                let uri = params
+                    .pointer("/textDocument/uri")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let lang = uri
+                    .as_deref()
+                    .and_then(|u| self.documents.get(u).map(|d| d.language_id.clone()))
+                    .unwrap_or_default();
+                if let Some(u) = &uri {
+                    self.documents.remove(u);
+                }
+                self.fanout_doc(method, &params, &lang, uri.as_deref());
+            }
+            "textDocument/didSave" => {
+                if let Some(text) = params.get("text").and_then(Value::as_str) {
+                    if let Some(uri) = params.pointer("/textDocument/uri").and_then(Value::as_str) {
+                        if let Some(doc) = self.documents.get_mut(uri) {
+                            doc.text = text.to_string();
+                        }
+                    }
+                }
+                let uri = params.pointer("/textDocument/uri").and_then(Value::as_str);
+                let lang = uri
+                    .and_then(|u| self.documents.get(u).map(|d| d.language_id.clone()))
+                    .unwrap_or_default();
+                self.fanout_doc(method, &params, &lang, uri);
+            }
+            _ => {}
+        }
+    }
+
+    fn fanout_doc(&self, method: &str, params: &Value, language_id: &str, uri: Option<&str>) {
+        let names: Vec<String> = self
+            .config
+            .servers_for(language_id)
+            .iter()
+            .map(|s| s.name.clone())
+            .filter(|n| self.upstreams.contains_key(n))
+            .collect();
+        for name in names {
+            let mut p = params.clone();
+            if method == "textDocument/didChange" {
+                if let Some(up) = self.upstreams.get(&name) {
+                    if up.sync_kind != 2 {
+                        if let Some(uri) = uri {
+                            if let Some(doc) = self.documents.get(uri) {
+                                p = json!({
+                                    "textDocument": {
+                                        "uri": doc.uri,
+                                        "version": doc.version,
+                                    },
+                                    "contentChanges": [{ "text": doc.text }],
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            self.send_up(&name, Rpc::notify(method, p));
+        }
+    }
+
+    fn begin_initialize(&mut self, id: RequestId, params: Value) {
+        if let Some(root) = workspace_root(&params) {
+            self.config.overlay_workspace(&root);
+        }
+        self.editor_init_id = Some(id);
+        let init_params = prepare_init_params(&params);
+
+        let specs: Vec<_> = self
+            .config
+            .unique_servers()
+            .into_iter()
+            .map(|s| (s.name.clone(), s.argv.clone()))
+            .collect();
+
+        if specs.is_empty() {
+            self.finish_initialize();
+            return;
+        }
+
+        for (name, argv) in specs {
+            match upstream::spawn(name.clone(), &argv, self.up_tx.clone()) {
+                Ok(Spawned { name, stdin, child }) => {
+                    self.send_raw(
+                        &stdin,
+                        Rpc::request(RequestId::Number(0), "initialize", init_params.clone()),
+                    );
+                    self.pending_init.insert(name.clone());
+                    self.upstreams.insert(
+                        name,
+                        Upstream {
+                            stdin,
+                            caps: json!({}),
+                            sync_kind: 1,
+                            _child: child,
+                        },
+                    );
+                }
+                Err(err) => tracing::warn!(%err, "skipping upstream"),
+            }
+        }
+
+        if self.pending_init.is_empty() {
+            self.finish_initialize();
+            return;
+        }
+
+        let tx = self.event_tx.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(INIT_TIMEOUT).await;
+            let _ = tx.send(Event::InitTimeout);
+        });
+    }
+
+    fn finish_initialize(&mut self) {
+        if self.ready {
+            return;
+        }
+        self.ready = true;
+        self.pending_init.clear();
+        let merged = if self.init_parts.is_empty() {
+            synthetic_initialize()
+        } else {
+            merge_responses("initialize", &self.init_parts).payload
+        };
+        if let Some(id) = self.editor_init_id.take() {
+            self.to_editor.send(Rpc::response_ok(id, merged)).ok();
+        }
+        for name in self.upstreams.keys().cloned().collect::<Vec<_>>() {
+            self.send_up(&name, Rpc::notify("initialized", json!({})));
+        }
+        let queued: Vec<_> = self.queued.drain(..).collect();
+        for msg in queued {
+            if msg.method() == Some("initialized") {
+                continue;
+            }
+            self.on_editor(msg);
+        }
+    }
+
+    fn on_init_timeout(&mut self) {
+        if self.ready {
+            return;
+        }
+        tracing::warn!(
+            missing = ?self.pending_init,
+            "initialize timed out; dropping remaining upstreams"
+        );
+        let missing: Vec<_> = self.pending_init.drain().collect();
+        for name in missing {
+            self.upstreams.remove(&name);
+        }
+        self.finish_initialize();
+    }
+
+    fn on_upstream(&mut self, name: &str, msg: Rpc) {
+        if msg.is_response() {
+            let Some(id) = msg.id() else { return };
+            if !self.ready {
+                if let Some(up) = self.upstreams.get_mut(name) {
+                    let payload = msg.payload();
+                    if !msg.is_error() {
+                        up.caps = payload
+                            .get("capabilities")
+                            .cloned()
+                            .unwrap_or_else(|| json!({}));
+                        up.sync_kind = sync_kind(&payload);
+                        if let Some(cmds) = payload
+                            .pointer("/capabilities/executeCommandProvider/commands")
+                            .and_then(Value::as_array)
+                        {
+                            for c in cmds {
+                                if let Some(s) = c.as_str() {
+                                    self.commands.insert(s.to_string(), name.to_string());
+                                }
+                            }
+                        }
+                    }
+                    self.init_parts.push(PayloadItem {
+                        server: name.to_string(),
+                        payload,
+                        is_error: msg.is_error(),
+                    });
+                }
+                self.pending_init.remove(name);
+                if self.pending_init.is_empty() {
+                    self.finish_initialize();
+                }
+                return;
+            }
+
+            let method = match self.inflight.get(&id) {
+                Some(inf) => inf.method.clone(),
+                None => {
+                    tracing::debug!(%id, server = %name, "dropping unknown/tardy response");
+                    return;
+                }
+            };
+            let mut payload = msg.payload();
+            if !msg.is_error() {
+                self.tag_origin(name, &method, &mut payload);
+            }
+            let Some(inf) = self.inflight.get_mut(&id) else {
+                return;
+            };
+            inf.parts.push(PayloadItem {
+                server: name.to_string(),
+                payload,
+                is_error: msg.is_error(),
+            });
+            inf.remaining.remove(name);
+            if inf.remaining.is_empty() {
+                let inf = self.inflight.remove(&id).expect("inflight");
+                self.to_editor
+                    .send(merge_responses(&method, &inf.parts).into_rpc(id))
+                    .ok();
+            }
+            return;
+        }
+
+        if msg.is_request() {
+            let orig = msg.id().expect("server request id");
+            let remapped = RequestId::String(format!("mux-{}", self.next_remap));
+            self.next_remap += 1;
+            self.to_client_reqs
+                .insert(remapped.clone(), (name.to_string(), orig));
+            let mut out = msg.clone();
+            if msg.method() == Some("window/workDoneProgress/create") {
+                let mut params = msg.params();
+                prefix_progress_token(name, &mut params);
+                out = Rpc::request(remapped, msg.method().unwrap_or(""), params);
+            } else {
+                out = out.with_id(remapped);
+            }
+            self.to_editor.send(out).ok();
+            return;
+        }
+
+        if msg.is_notification() {
+            let method = msg.method().unwrap_or("");
+            let mut params = msg.params();
+            match method {
+                "textDocument/publishDiagnostics" => {
+                    if let Some(diags) = params.get_mut("diagnostics").and_then(Value::as_array_mut)
+                    {
+                        for d in diags {
+                            d["source"] = json!(name);
+                        }
+                    }
+                }
+                "$/progress" => prefix_progress_token(name, &mut params),
+                _ => {}
+            }
+            self.to_editor.send(Rpc::notify(method, params)).ok();
+        }
+    }
+
+    fn on_editor_response(&mut self, id: RequestId, msg: Rpc) {
+        if let Some((server, orig)) = self.to_client_reqs.remove(&id) {
+            self.send_up(&server, msg.with_id(orig));
+        }
+    }
+
+    fn on_agg_timeout(&mut self, id: RequestId) {
+        let Some(inf) = self.inflight.remove(&id) else {
+            return;
+        };
+        tracing::debug!(%id, method = %inf.method, "aggregation timeout");
+        self.to_editor
+            .send(merge_responses(&inf.method, &inf.parts).into_rpc(id))
+            .ok();
+    }
+
+    fn on_upstream_closed(&mut self, name: &str) {
+        self.upstreams.remove(name);
+        if !self.ready {
+            self.pending_init.remove(name);
+            if self.pending_init.is_empty() {
+                self.finish_initialize();
+            }
+        }
+        let timed_out: Vec<_> = self
+            .inflight
+            .iter()
+            .filter_map(|(id, inf)| {
+                if inf.remaining.contains(name) {
+                    Some(id.clone())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for id in timed_out {
+            if let Some(inf) = self.inflight.get_mut(&id) {
+                inf.remaining.remove(name);
+                if inf.remaining.is_empty() {
+                    let inf = self.inflight.remove(&id).expect("inflight");
+                    self.to_editor
+                        .send(merge_responses(&inf.method, &inf.parts).into_rpc(id))
+                        .ok();
+                }
+            }
+        }
+    }
+
+    fn dispatch(&mut self, id: RequestId, method: String, params: Value, names: Vec<String>) {
+        let remaining: HashSet<String> = names.iter().cloned().collect();
+        self.inflight.insert(
+            id.clone(),
+            Inflight {
+                method: method.clone(),
+                remaining,
+                parts: Vec::new(),
+            },
+        );
+        if names.len() > 1 {
+            let tx = self.event_tx.clone();
+            let timeout_id = id.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(AGG_TIMEOUT).await;
+                let _ = tx.send(Event::AggTimeout(timeout_id));
+            });
+        }
+        for name in &names {
+            self.send_up(name, Rpc::request(id.clone(), &method, params.clone()));
+        }
+    }
+
+    fn route_names(&self, method: &str, params: &Value) -> Vec<String> {
+        let candidates = self.candidates(params);
+        let live: Vec<String> = candidates
+            .into_iter()
+            .filter(|n| self.upstreams.contains_key(n))
+            .collect();
+        match route_request(method) {
+            Route::All => live,
+            Route::First => live.into_iter().take(1).collect(),
+            Route::AllSupporting(cap) => live
+                .into_iter()
+                .filter(|n| {
+                    self.upstreams
+                        .get(n)
+                        .is_some_and(|u| cap_enabled(&u.caps, cap))
+                })
+                .collect(),
+            Route::FirstSupporting(cap) => live
+                .into_iter()
+                .find(|n| {
+                    self.upstreams
+                        .get(n)
+                        .is_some_and(|u| cap_enabled(&u.caps, cap))
+                })
+                .into_iter()
+                .collect(),
+        }
+    }
+
+    fn candidates(&self, params: &Value) -> Vec<String> {
+        if let Some(uri) = params.pointer("/textDocument/uri").and_then(Value::as_str) {
+            if let Some(doc) = self.documents.get(uri) {
+                return self
+                    .config
+                    .servers_for(&doc.language_id)
+                    .iter()
+                    .map(|s| s.name.clone())
+                    .collect();
+            }
+        }
+        self.config
+            .unique_servers()
+            .iter()
+            .map(|s| s.name.clone())
+            .collect()
+    }
+
+    fn tag_origin(&mut self, server: &str, method: &str, payload: &mut Value) {
+        let items: Option<&mut Vec<Value>> = match method {
+            "textDocument/completion" => {
+                if payload.is_array() {
+                    payload.as_array_mut()
+                } else {
+                    payload.get_mut("items").and_then(Value::as_array_mut)
+                }
+            }
+            "textDocument/codeAction" => payload.as_array_mut(),
+            _ => None,
+        };
+        let Some(items) = items else { return };
+        for item in items.iter_mut() {
+            let orig = item.get("data").cloned().unwrap_or(Value::Null);
+            let stash_id = self.next_stash;
+            self.next_stash += 1;
+            self.stash.insert(stash_id, (server.to_string(), orig));
+            item["data"] = json!({ "lspmux": { "id": stash_id } });
+        }
+    }
+
+    fn take_stash(&self, params: &Value) -> Option<(String, Value)> {
+        let id = params.pointer("/data/lspmux/id")?.as_u64()?;
+        self.stash.get(&id).cloned()
+    }
+
+    fn send_up(&self, name: &str, msg: Rpc) {
+        if let Some(up) = self.upstreams.get(name) {
+            self.send_raw(&up.stdin, msg);
+        }
+    }
+
+    fn send_raw(&self, stdin: &mpsc::UnboundedSender<Rpc>, msg: Rpc) {
+        if stdin.send(msg).is_err() {
+            tracing::warn!("upstream stdin closed");
+        }
+    }
+
+    fn kill_all(&mut self) {
+        self.upstreams.clear();
+    }
+}
+
+fn prepare_init_params(params: &Value) -> Value {
+    let mut p = params.clone();
+    {
+        let general = p
+            .setdefault_object("capabilities")
+            .setdefault_object("general");
+        if let Some(obj) = general.as_object_mut() {
+            obj.insert("positionEncodings".into(), json!(["utf-16"]));
+        }
+    }
+    p
+}
+
+trait Setteable {
+    fn setdefault_object(&mut self, key: &str) -> &mut Value;
+}
+
+impl Setteable for Value {
+    fn setdefault_object(&mut self, key: &str) -> &mut Value {
+        if !self.is_object() {
+            *self = json!({});
+        }
+        let obj = self.as_object_mut().expect("object");
+        obj.entry(key).or_insert_with(|| json!({}));
+        if !obj[key].is_object() {
+            obj.insert(key.to_string(), json!({}));
+        }
+        &mut obj[key]
+    }
+}
+
+fn workspace_root(params: &Value) -> Option<PathBuf> {
+    if let Some(folders) = params.get("workspaceFolders").and_then(Value::as_array) {
+        if let Some(uri) = folders
+            .first()
+            .and_then(|f| f.get("uri"))
+            .and_then(Value::as_str)
+        {
+            if let Some(p) = uri_to_path(uri) {
+                return Some(p);
+            }
+        }
+    }
+    if let Some(uri) = params.get("rootUri").and_then(Value::as_str) {
+        if let Some(p) = uri_to_path(uri) {
+            return Some(p);
+        }
+    }
+    params
+        .get("rootPath")
+        .and_then(Value::as_str)
+        .map(PathBuf::from)
+}
+
+fn uri_to_path(uri: &str) -> Option<PathBuf> {
+    let rest = uri.strip_prefix("file://")?;
+    let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+    Some(PathBuf::from(rest))
+}
+
+fn synthetic_initialize() -> Value {
+    json!({
+        "capabilities": {
+            "positionEncoding": "utf-16",
+            "textDocumentSync": { "openClose": true, "change": 2 },
+            "hoverProvider": true,
+            "definitionProvider": true,
+            "referencesProvider": true,
+            "documentSymbolProvider": true,
+            "documentHighlightProvider": true,
+            "codeActionProvider": true,
+            "documentFormattingProvider": true,
+            "documentRangeFormattingProvider": true,
+            "renameProvider": true,
+            "completionProvider": {
+                "resolveProvider": true,
+                "triggerCharacters": [".", "<", "\"", "'", "/", ">", "-", ":", "@", " "]
+            },
+            "workspaceSymbolProvider": true
+        },
+        "serverInfo": {
+            "name": "lspmux",
+            "version": env!("CARGO_PKG_VERSION")
+        }
+    })
+}

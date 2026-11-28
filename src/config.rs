@@ -1,0 +1,206 @@
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use serde::Deserialize;
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Config {
+    #[serde(default)]
+    pub language: Vec<Language>,
+    #[serde(default)]
+    pub server: Vec<ServerSpec>,
+    #[serde(default)]
+    pub ctags: Ctags,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Language {
+    pub id: String,
+    #[serde(default)]
+    pub servers: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ServerSpec {
+    pub name: String,
+    pub argv: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Ctags {
+    #[serde(default = "default_true")]
+    pub enable: bool,
+    #[serde(default = "default_tags_file")]
+    pub file: String,
+    #[serde(default = "default_symbol_timeout")]
+    pub symbol_timeout: String,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_tags_file() -> String {
+    "tags".into()
+}
+
+fn default_symbol_timeout() -> String {
+    "300ms".into()
+}
+
+impl Default for Ctags {
+    fn default() -> Self {
+        Self {
+            enable: true,
+            file: default_tags_file(),
+            symbol_timeout: default_symbol_timeout(),
+        }
+    }
+}
+
+impl Config {
+    pub fn builtin() -> Self {
+        parse_toml(include_str!("../lspmux.default.toml")).expect("builtin config")
+    }
+
+    pub fn load(explicit: Option<&Path>, workspace_root: Option<&Path>) -> Result<Self> {
+        let mut cfg = Self::builtin();
+        if let Some(path) = explicit {
+            if path.exists() {
+                cfg.overlay(load_file(path)?);
+            }
+        } else if let Some(path) = user_config_path() {
+            if path.exists() {
+                cfg.overlay(load_file(&path)?);
+            }
+        }
+        if let Some(root) = workspace_root {
+            cfg.overlay_workspace(root);
+        }
+        Ok(cfg)
+    }
+
+    pub fn overlay_workspace(&mut self, root: &Path) {
+        let ws = root.join("lspmux.toml");
+        if !ws.exists() {
+            return;
+        }
+        match load_file(&ws) {
+            Ok(extra) => self.overlay(extra),
+            Err(err) => tracing::warn!(%err, path = %ws.display(), "workspace config"),
+        }
+    }
+
+    pub fn from_toml_str(s: &str) -> Result<Self> {
+        parse_toml(s)
+    }
+
+    pub fn overlay(&mut self, other: Config) {
+        for lang in other.language {
+            if let Some(existing) = self.language.iter_mut().find(|l| l.id == lang.id) {
+                existing.servers = lang.servers;
+            } else {
+                self.language.push(lang);
+            }
+        }
+        for spec in other.server {
+            if let Some(existing) = self.server.iter_mut().find(|s| s.name == spec.name) {
+                *existing = spec;
+            } else {
+                self.server.push(spec);
+            }
+        }
+        if other.ctags.file != default_tags_file() || !other.ctags.enable {
+            self.ctags = other.ctags;
+        }
+    }
+
+    pub fn server(&self, name: &str) -> Option<&ServerSpec> {
+        self.server.iter().find(|s| s.name == name)
+    }
+
+    pub fn unique_servers(&self) -> Vec<&ServerSpec> {
+        let mut seen = HashMap::new();
+        let mut out = Vec::new();
+        for lang in &self.language {
+            for name in &lang.servers {
+                if seen.insert(name.as_str(), ()).is_none() {
+                    if let Some(spec) = self.server(name) {
+                        out.push(spec);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    pub fn servers_for(&self, language_id: &str) -> Vec<&ServerSpec> {
+        let Some(lang) = self.language.iter().find(|l| l.id == language_id) else {
+            return Vec::new();
+        };
+        lang.servers
+            .iter()
+            .filter_map(|name| self.server(name))
+            .collect()
+    }
+
+    pub fn language_ids_for_server(&self, name: &str) -> Vec<&str> {
+        self.language
+            .iter()
+            .filter(|l| l.servers.iter().any(|s| s == name))
+            .map(|l| l.id.as_str())
+            .collect()
+    }
+}
+
+fn parse_toml(s: &str) -> Result<Config> {
+    toml::from_str(s).context("parsing lspmux.toml")
+}
+
+fn load_file(path: &Path) -> Result<Config> {
+    let text =
+        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    parse_toml(&text)
+}
+
+pub fn user_config_path() -> Option<PathBuf> {
+    directories::ProjectDirs::from("", "", "lspmux").map(|d| d.config_dir().join("config.toml"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builtin_has_html_trio() {
+        let cfg = Config::builtin();
+        let names: Vec<_> = cfg
+            .servers_for("html")
+            .iter()
+            .map(|s| s.name.as_str())
+            .collect();
+        assert_eq!(names, ["vscode-html", "vscode-css", "typescript"]);
+    }
+
+    #[test]
+    fn workspace_overrides_language_servers() {
+        let mut cfg = Config::builtin();
+        cfg.overlay(
+            Config::from_toml_str(
+                r#"
+                [[language]]
+                id = "html"
+                servers = ["typescript"]
+                "#,
+            )
+            .unwrap(),
+        );
+        let names: Vec<_> = cfg
+            .servers_for("html")
+            .iter()
+            .map(|s| s.name.as_str())
+            .collect();
+        assert_eq!(names, ["typescript"]);
+    }
+}

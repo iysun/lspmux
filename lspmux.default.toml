@@ -1,0 +1,17 @@
+# Built-in default: same trio as ~/.emacs.d/scripts/rass/html.py
+
+[[language]]
+id = "html"
+servers = ["vscode-html", "vscode-css", "typescript"]
+
+[[server]]
+name = "vscode-html"
+argv = ["vscode-html-language-server", "--stdio"]
+
+[[server]]
+name = "vscode-css"
+argv = ["vscode-css-language-server", "--stdio"]
+
+[[server]]
+name = "typescript"
+argv = ["typescript-language-server", "--stdio"]

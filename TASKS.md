@@ -1,0 +1,51 @@
+# 任务
+
+只保留「正在做 / 下一步 / 以后」。做完把进行中的条目勾掉，不要删历史目标。
+
+## 进行中
+
+### T2 — 接真实 HTML 语言服务器冒烟
+
+本机 PATH 上装好三个 npm 语言服务器后，用 eglot 打开 HTML：诊断、定义、补全分别来自三个上游。缺二进制时记到记忆 issue，不要改 mux 去猜 `.cmd`（那是 T4）。
+
+## 已完成
+
+### T1 — LSP 聚合，替换 rass HTML
+
+**目标**：`lspmux serve` 对编辑器是一个 stdio 语言服务器；按配置拉起多个上游，转发并合并，行为足以换掉 `~/.emacs.d/scripts/rass/html.py`。
+
+**范围**：
+
+- [x] 项目改成 Rust；AGENTS / 需求 / 设计 / 本文件
+- [x] `serve`：initialize 时拉起配置里的上游，合并能力，文档同步，按下表转发
+- [x] 默认配置覆盖 HTML：vscode-html + vscode-css + typescript-language-server（PATH 上的 argv，不装包）
+- [x] 缺失的上游跳过，剩下的继续工作
+- [x] 假上游集成测试：定义合并、补全合并、formatting 只走第一个、诊断带 source
+- [x] Emacs：`init-lsp.el` 的 HTML 条目优先 `lspmux`，保留 rass / 纯 html 回退
+
+**完成定义**：
+
+- `cargo test` 通过
+- 不启动真实 html/css/ts server 也能证明 mux 正确
+- 文档不再写「实现语言是 Go」
+
+### T3 — tags 补位
+
+按设计：definition / hover / documentSymbol / workspace/symbol。补全仍走上游，不并 tags。
+
+### T4 — `lspmux install`
+
+注册表 + 自有目录 + 绝对路径 argv。Windows 上 npm 包走 `node` + `cli.js`，不要 `cmd /c`。
+
+## 以后
+
+- 按 `languageId` 懒启动（现在是 initialize 时拉起配置里出现过的全部上游；HTML 替换够用）
+- 动态注册补 initialize 时未知的能力
+- 多个 formatting / rename 上游（现在只走列表第一个）
+- 许可证
+
+## 冒烟（手工，不挡 T1）
+
+- [ ] eglot 打开 `.html`，进程是 `lspmux` 不是 `rass`
+- [ ] 改 `<style>` 能收到 css 诊断；改 `<script>` 能收到 ts 诊断
+- [ ] 跳转 / 补全至少有一路可用

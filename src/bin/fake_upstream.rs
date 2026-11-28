@@ -1,0 +1,162 @@
+use clap::Parser;
+use serde_json::{Value, json};
+use tokio::io::BufReader;
+
+use lspmux::rpc::Rpc;
+use lspmux::stdio::{read_message, write_message};
+
+#[derive(Parser)]
+struct Args {
+    #[arg(long)]
+    name: String,
+    #[arg(long)]
+    hover: Option<String>,
+    #[arg(long)]
+    definition_uri: Option<String>,
+    #[arg(long)]
+    diag: Option<String>,
+    #[arg(long)]
+    label: Option<String>,
+    #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+    completion: bool,
+    #[arg(long)]
+    formatting: bool,
+    #[arg(long, default_value_t = 2)]
+    sync: i64,
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() {
+    let args = Args::parse();
+    let mut stdin = BufReader::new(tokio::io::stdin());
+    let mut stdout = tokio::io::stdout();
+    loop {
+        let Some(msg) = read_message(&mut stdin).await.expect("read") else {
+            break;
+        };
+        if msg.is_request() {
+            let id = msg.id().expect("id");
+            let method = msg.method().unwrap_or("");
+            let params = msg.params();
+            let reply = match method {
+                "initialize" => Rpc::response_ok(id, initialize_result(&args)),
+                "shutdown" => Rpc::response_ok(id, Value::Null),
+                "textDocument/hover" => Rpc::response_ok(
+                    id,
+                    json!({
+                        "contents": {
+                            "kind": "markdown",
+                            "value": args.hover.clone().unwrap_or_else(|| args.name.clone()),
+                        }
+                    }),
+                ),
+                "textDocument/definition" => {
+                    let uri = args
+                        .definition_uri
+                        .clone()
+                        .unwrap_or_else(|| format!("file:///fake/{}", args.name));
+                    Rpc::response_ok(
+                        id,
+                        json!([{
+                            "uri": uri,
+                            "range": {
+                                "start": { "line": 0, "character": 0 },
+                                "end": { "line": 0, "character": 1 }
+                            }
+                        }]),
+                    )
+                }
+                "textDocument/completion" if args.completion => Rpc::response_ok(
+                    id,
+                    json!({
+                        "isIncomplete": false,
+                        "items": [{
+                            "label": args.label.clone().unwrap_or_else(|| args.name.clone()),
+                            "data": { "from": args.name }
+                        }]
+                    }),
+                ),
+                "completionItem/resolve" => {
+                    let mut item = params;
+                    item["documentation"] = json!(args.name);
+                    Rpc::response_ok(id, item)
+                }
+                "textDocument/formatting" if args.formatting => Rpc::response_ok(
+                    id,
+                    json!([{
+                        "range": {
+                            "start": { "line": 0, "character": 0 },
+                            "end": { "line": 0, "character": 0 }
+                        },
+                        "newText": format!("/* {} */", args.name)
+                    }]),
+                ),
+                "textDocument/documentSymbol" => Rpc::response_ok(
+                    id,
+                    json!([{
+                        "name": args.name,
+                        "kind": 5,
+                        "range": {
+                            "start": { "line": 0, "character": 0 },
+                            "end": { "line": 1, "character": 0 }
+                        },
+                        "selectionRange": {
+                            "start": { "line": 0, "character": 0 },
+                            "end": { "line": 0, "character": 1 }
+                        }
+                    }]),
+                ),
+                _ => Rpc::response_ok(id, Value::Null),
+            };
+            write_message(&mut stdout, &reply).await.expect("write");
+        } else if msg.method() == Some("textDocument/didOpen") {
+            if let Some(diag) = &args.diag {
+                let uri = msg
+                    .params()
+                    .pointer("/textDocument/uri")
+                    .cloned()
+                    .unwrap_or(json!("file:///fake"));
+                write_message(
+                    &mut stdout,
+                    &Rpc::notify(
+                        "textDocument/publishDiagnostics",
+                        json!({
+                            "uri": uri,
+                            "diagnostics": [{
+                                "range": {
+                                    "start": { "line": 0, "character": 0 },
+                                    "end": { "line": 0, "character": 1 }
+                                },
+                                "message": diag,
+                                "severity": 2
+                            }]
+                        }),
+                    ),
+                )
+                .await
+                .expect("diag");
+            }
+        } else if msg.method() == Some("exit") {
+            break;
+        }
+    }
+}
+
+fn initialize_result(args: &Args) -> Value {
+    let mut caps = json!({
+        "textDocumentSync": { "openClose": true, "change": args.sync },
+        "hoverProvider": true,
+        "definitionProvider": true,
+        "documentSymbolProvider": true,
+    });
+    if args.completion {
+        caps["completionProvider"] = json!({ "resolveProvider": true });
+    }
+    if args.formatting {
+        caps["documentFormattingProvider"] = json!(true);
+    }
+    json!({
+        "capabilities": caps,
+        "serverInfo": { "name": args.name, "version": "0" }
+    })
+}

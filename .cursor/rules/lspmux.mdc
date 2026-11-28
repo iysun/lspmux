@@ -1,0 +1,10 @@
+---
+description: lspmux 仓库入口：先读 AGENTS.md / TASKS.md，stdout 禁日志，T1 只做 LSP 聚合
+alwaysApply: true
+---
+
+本仓库是 Rust 写的 stdio LSP 多路复用器。协作入口是根目录 `AGENTS.md`。
+
+动手前读 `TASKS.md` 的「进行中」和 `docs/requirements.md`。协议与合并规则以 `docs/design.md` 为准。
+
+硬约束：stdout 只有 LSP 帧；当前里程碑不实现 tags / install；补全必须转发（换 rass）。行为变化先改需求/设计再改代码，并用假上游测试。
