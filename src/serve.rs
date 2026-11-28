@@ -17,6 +17,7 @@ use crate::merge::{
 use crate::route::{Route, cap_enabled, is_doc_sync, route_request};
 use crate::rpc::{RequestId, Rpc};
 use crate::stdio::{read_message, write_message};
+use crate::tags::{self, Index};
 use crate::upstream::{self, Spawned, UpstreamEvent};
 
 const INIT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -40,6 +41,7 @@ struct Inflight {
     method: String,
     remaining: HashSet<String>,
     parts: Vec<PayloadItem>,
+    tags: Option<Value>,
 }
 
 struct Session {
@@ -66,6 +68,7 @@ struct Session {
     stash: HashMap<u64, (String, Value)>,
     next_stash: u64,
     commands: HashMap<String, String>,
+    index: Option<Index>,
 }
 
 pub async fn run(config: Config) -> Result<()> {
@@ -133,6 +136,7 @@ where
         stash: HashMap::new(),
         next_stash: 1,
         commands: HashMap::new(),
+        index: None,
     };
 
     loop {
@@ -202,7 +206,11 @@ impl Session {
             }
             "shutdown" => {
                 let names: Vec<_> = self.upstreams.keys().cloned().collect();
-                self.dispatch(id, method, params, names);
+                if names.is_empty() {
+                    self.to_editor.send(Rpc::response_ok(id, Value::Null)).ok();
+                } else {
+                    self.dispatch(id, method, params, names, None);
+                }
                 return;
             }
             "completionItem/resolve" | "codeAction/resolve" => {
@@ -212,28 +220,33 @@ impl Session {
                     } else {
                         params.as_object_mut().map(|o| o.remove("data"));
                     }
-                    self.dispatch(id, method, params, vec![server]);
+                    self.dispatch(id, method, params, vec![server], None);
                     return;
                 }
             }
             "workspace/executeCommand" => {
                 if let Some(cmd) = params.get("command").and_then(Value::as_str) {
                     if let Some(server) = self.commands.get(cmd).cloned() {
-                        self.dispatch(id, method, params, vec![server]);
+                        self.dispatch(id, method, params, vec![server], None);
                         return;
                     }
                 }
             }
             _ => {}
         }
+        let tags = self.tags_result(&method, &params);
         let names = self.route_names(&method, &params);
         if names.is_empty() {
-            self.to_editor
-                .send(Rpc::response_ok(id, empty_result(&method)))
-                .ok();
+            if let Some(tags) = tags {
+                self.reply_merged(id, &method, &[], Some(&tags));
+            } else {
+                self.to_editor
+                    .send(Rpc::response_ok(id, empty_result(&method)))
+                    .ok();
+            }
             return;
         }
-        self.dispatch(id, method, params, names);
+        self.dispatch(id, method, params, names, tags);
     }
 
     fn on_editor_notification(&mut self, method: &str, params: Value) {
@@ -280,6 +293,13 @@ impl Session {
                 if let Some(doc) = Document::open(&params) {
                     let lang = doc.language_id.clone();
                     let uri = doc.uri.clone();
+                    if self.config.tags_enabled_for(&lang) {
+                        if let Some(path) = tags::uri_to_path(&uri) {
+                            if let Some(idx) = &mut self.index {
+                                idx.ensure_file(&path);
+                            }
+                        }
+                    }
                     self.documents.insert(uri.clone(), doc);
                     self.fanout_doc(method, &params, &lang, Some(&uri));
                 }
@@ -328,6 +348,13 @@ impl Session {
                 let lang = uri
                     .and_then(|u| self.documents.get(u).map(|d| d.language_id.clone()))
                     .unwrap_or_default();
+                if self.config.tags_enabled_for(&lang) {
+                    if let Some(path) = uri.and_then(tags::uri_to_path) {
+                        if let Some(idx) = &mut self.index {
+                            idx.refresh_file(&path);
+                        }
+                    }
+                }
                 self.fanout_doc(method, &params, &lang, uri);
             }
             _ => {}
@@ -455,6 +482,9 @@ impl Session {
     fn begin_initialize(&mut self, id: RequestId, params: Value) {
         if let Some(root) = workspace_root(&params) {
             self.config.overlay_workspace(&root);
+            if self.config.ctags.enable {
+                self.index = Some(Index::open(root));
+            }
         }
         self.editor_snippets = params
             .pointer("/capabilities/textDocument/completion/completionItem/snippetSupport")
@@ -551,7 +581,7 @@ impl Session {
             inf.remaining.remove(name);
             if inf.remaining.is_empty() {
                 let inf = self.inflight.remove(&id).expect("inflight");
-                self.reply_merged(id, &inf.method, &inf.parts);
+                self.reply_merged(id, &inf.method, &inf.parts, inf.tags.as_ref());
             }
             return;
         }
@@ -600,7 +630,7 @@ impl Session {
             return;
         };
         tracing::debug!(%id, method = %inf.method, "aggregation timeout");
-        self.reply_merged(id, &inf.method, &inf.parts);
+        self.reply_merged(id, &inf.method, &inf.parts, inf.tags.as_ref());
     }
 
     fn on_upstream_closed(&mut self, name: &str) {
@@ -624,13 +654,20 @@ impl Session {
                 inf.remaining.remove(name);
                 if inf.remaining.is_empty() {
                     let inf = self.inflight.remove(&id).expect("inflight");
-                    self.reply_merged(id, &inf.method, &inf.parts);
+                    self.reply_merged(id, &inf.method, &inf.parts, inf.tags.as_ref());
                 }
             }
         }
     }
 
-    fn dispatch(&mut self, id: RequestId, method: String, params: Value, names: Vec<String>) {
+    fn dispatch(
+        &mut self,
+        id: RequestId,
+        method: String,
+        params: Value,
+        names: Vec<String>,
+        tags: Option<Value>,
+    ) {
         let remaining: HashSet<String> = names.iter().cloned().collect();
         self.inflight.insert(
             id.clone(),
@@ -638,6 +675,7 @@ impl Session {
                 method: method.clone(),
                 remaining,
                 parts: Vec::new(),
+                tags,
             },
         );
         if names.len() > 1 {
@@ -800,8 +838,17 @@ impl Session {
         params
     }
 
-    fn reply_merged(&self, id: RequestId, method: &str, parts: &[PayloadItem]) {
+    fn reply_merged(
+        &self,
+        id: RequestId,
+        method: &str,
+        parts: &[PayloadItem],
+        tags: Option<&Value>,
+    ) {
         let mut merged = merge_responses(method, parts);
+        if let Some(tags) = tags {
+            merged.payload = tags::fold_tags(method, merged.payload, tags);
+        }
         if !self.editor_snippets
             && matches!(
                 method,
@@ -811,6 +858,66 @@ impl Session {
             flatten_snippets(&mut merged.payload);
         }
         self.to_editor.send(merged.into_rpc(id)).ok();
+    }
+
+    fn tags_result(&self, method: &str, params: &Value) -> Option<Value> {
+        let idx = self.index.as_ref()?;
+        let lang = params
+            .pointer("/textDocument/uri")
+            .and_then(Value::as_str)
+            .and_then(|uri| self.documents.get(uri).map(|d| d.language_id.as_str()));
+        match method {
+            "textDocument/definition"
+            | "textDocument/hover"
+            | "textDocument/documentSymbol"
+            | "textDocument/completion" => {
+                let lang = lang?;
+                if !self.config.tags_enabled_for(lang) {
+                    return None;
+                }
+            }
+            "workspace/symbol" => {
+                if !self.config.ctags.enable {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+        match method {
+            "textDocument/definition" | "textDocument/hover" | "textDocument/completion" => {
+                let uri = params.pointer("/textDocument/uri").and_then(Value::as_str)?;
+                let doc = self.documents.get(uri)?;
+                let partial = method == "textDocument/completion";
+                let name = tags::query_ident(params, &doc.text, partial)?;
+                let mut payload = if method == "textDocument/hover" {
+                    idx.hover(&name)
+                } else if method == "textDocument/completion" {
+                    idx.completion(&name)
+                } else {
+                    idx.definition(&name)
+                };
+                if method == "textDocument/definition" {
+                    if let Some(arr) = payload.as_array_mut() {
+                        for loc in arr {
+                            if loc.get("uri").and_then(Value::as_str) == Some(uri) {
+                                tags::fill_column(loc, &doc.text, &name);
+                            }
+                        }
+                    }
+                }
+                Some(payload)
+            }
+            "textDocument/documentSymbol" => {
+                let uri = params.pointer("/textDocument/uri").and_then(Value::as_str)?;
+                let path = tags::uri_to_path(uri)?;
+                Some(idx.document_symbols(&path))
+            }
+            "workspace/symbol" => {
+                let q = params.get("query").and_then(Value::as_str).unwrap_or("");
+                Some(idx.workspace_symbols(q))
+            }
+            _ => None,
+        }
     }
 }
 
@@ -899,13 +1006,13 @@ fn workspace_root(params: &Value) -> Option<PathBuf> {
             .and_then(|f| f.get("uri"))
             .and_then(Value::as_str)
         {
-            if let Some(p) = uri_to_path(uri) {
+            if let Some(p) = tags::uri_to_path(uri) {
                 return Some(p);
             }
         }
     }
     if let Some(uri) = params.get("rootUri").and_then(Value::as_str) {
-        if let Some(p) = uri_to_path(uri) {
+        if let Some(p) = tags::uri_to_path(uri) {
             return Some(p);
         }
     }
@@ -913,12 +1020,6 @@ fn workspace_root(params: &Value) -> Option<PathBuf> {
         .get("rootPath")
         .and_then(Value::as_str)
         .map(PathBuf::from)
-}
-
-fn uri_to_path(uri: &str) -> Option<PathBuf> {
-    let rest = uri.strip_prefix("file://")?;
-    let rest = rest.strip_prefix("localhost").unwrap_or(rest);
-    Some(PathBuf::from(rest))
 }
 
 fn synthetic_initialize() -> Value {

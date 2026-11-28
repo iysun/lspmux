@@ -15,7 +15,7 @@ pub struct Config {
     pub ctags: Ctags,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct Language {
     pub id: String,
     #[serde(default)]

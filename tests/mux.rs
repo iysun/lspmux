@@ -1,6 +1,7 @@
+use std::process::Command;
 use std::time::Duration;
 
-use lspmux::config::{Config, Language, ServerSpec};
+use lspmux::config::{Config, Ctags, Language, ServerSpec};
 use lspmux::rpc::{RequestId, Rpc};
 use lspmux::stdio::{read_message, write_message};
 use serde_json::{Value, json};
@@ -16,6 +17,7 @@ fn html_pair() -> Config {
         language: vec![Language {
             id: "html".into(),
             servers: vec!["html".into(), "css".into()],
+            ..Default::default()
         }],
         server: vec![
             ServerSpec {
@@ -202,6 +204,7 @@ fn snippet_html() -> Config {
         language: vec![Language {
             id: "html".into(),
             servers: vec!["html".into()],
+            ..Default::default()
         }],
         server: vec![ServerSpec {
             name: "html".into(),
@@ -331,4 +334,98 @@ async fn diagnostics_keep_source_per_upstream() {
         }
     }
     assert_eq!(sources, ["css", "html"]);
+}
+
+fn ctags_available() -> bool {
+    Command::new("ctags")
+        .arg("--output-format=json")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success() || !o.stdout.is_empty() || !o.stderr.is_empty())
+}
+
+#[tokio::test]
+async fn tags_only_definition_and_completion() {
+    if !ctags_available() {
+        eprintln!("skip tags_only_definition_and_completion: no universal-ctags");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("widget.c");
+    std::fs::write(&src, "int widget_fn(void) { return 1; }\n").unwrap();
+    let uri = format!("file://{}", src.display());
+    let root = format!("file://{}", dir.path().display());
+    let cfg = Config {
+        language: vec![Language {
+            id: "c".into(),
+            servers: vec![],
+            tags: Some(true),
+        }],
+        ctags: Ctags {
+            enable: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut c = start(cfg).await;
+    c.send(&Rpc::request(
+        RequestId::Number(1),
+        "initialize",
+        json!({
+            "capabilities": {},
+            "processId": null,
+            "rootUri": root
+        }),
+    ))
+    .await;
+    c.recv_until(|m| m.is_response() && m.id() == Some(RequestId::Number(1)))
+        .await;
+    c.send(&Rpc::notify("initialized", json!({}))).await;
+    c.send(&Rpc::notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": uri,
+                "languageId": "c",
+                "version": 1,
+                "text": "int widget_fn(void) { return 1; }\n"
+            }
+        }),
+    ))
+    .await;
+    c.send(&Rpc::request(
+        RequestId::Number(2),
+        "textDocument/definition",
+        json!({
+            "textDocument": { "uri": uri },
+            "position": { "line": 0, "character": 6 }
+        }),
+    ))
+    .await;
+    let resp = c
+        .recv_until(|m| m.is_response() && m.id() == Some(RequestId::Number(2)))
+        .await;
+    let arr = resp.result().and_then(Value::as_array).unwrap();
+    assert!(!arr.is_empty(), "{resp:?}");
+    assert_eq!(arr[0]["range"]["start"]["line"], 0);
+
+    c.send(&Rpc::request(
+        RequestId::Number(3),
+        "textDocument/completion",
+        json!({
+            "textDocument": { "uri": uri },
+            "position": { "line": 0, "character": 8 }
+        }),
+    ))
+    .await;
+    let resp = c
+        .recv_until(|m| m.is_response() && m.id() == Some(RequestId::Number(3)))
+        .await;
+    let labels: Vec<_> = resp.result().unwrap()["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|i| i["label"].as_str())
+        .collect();
+    assert!(labels.iter().any(|l| *l == "widget_fn"), "{labels:?}");
 }

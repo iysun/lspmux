@@ -39,7 +39,11 @@
 
 ### T3 — 用 tags 源替换 citre
 
-按设计：每个 `[[language]]` 可只开 LSP、只开 tags、或两个都开。definition / hover / documentSymbol / workspace/symbol / completion 在开启的源上合并。`lspmux tags` 替换 `citre-create-tags-file` / `citre-update-tags-file`。Emacs 卸 citre（xref 钩子、`init-navigation`、补全预览 capf、`SPC p/c/u`）。peek 窗口仍在编辑器，吃 mux 的位置列表。
+- [x] 进程内引擎：ctags JSON → `$XDG_CACHE_HOME/lspmux/indexes/`，查询走内存
+- [x] 按 language 开关；definition URI+行去重留上游；hover / 符号 / 补全合并
+- [x] `didOpen` 索引 content root；`didSave` 增量
+- [x] Emacs 卸 citre；`SPC p`/`c`/`u` 删掉，跳转用 `gd` / `M-.`
+- [x] `cargo test` 通过（含 tags-only 假工作区）
 
 ### T4 — `lspmux install`
 

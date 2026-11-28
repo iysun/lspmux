@@ -101,6 +101,38 @@ pub fn utf16_pos_to_byte(text: &str, line: u32, character: u32) -> usize {
     text.len()
 }
 
+/// 光标处标识符（ASCII 字母数字和下划线）。`partial` 为 true 时只取光标左侧，供补全前缀。
+pub fn ident_at(text: &str, line: u32, character: u32, partial: bool) -> Option<String> {
+    let byte = utf16_pos_to_byte(text, line, character);
+    let bytes = text.as_bytes();
+    if bytes.is_empty() {
+        return None;
+    }
+    let mut i = byte.min(bytes.len());
+    if i > 0 && (i == bytes.len() || !is_ident_byte(bytes[i])) {
+        i -= 1;
+    }
+    if i >= bytes.len() || !is_ident_byte(bytes[i]) {
+        return None;
+    }
+    let mut start = i;
+    while start > 0 && is_ident_byte(bytes[start - 1]) {
+        start -= 1;
+    }
+    let mut end = i + 1;
+    if !partial {
+        while end < bytes.len() && is_ident_byte(bytes[end]) {
+            end += 1;
+        }
+    }
+    let s = std::str::from_utf8(&bytes[start..end]).ok()?;
+    if s.is_empty() { None } else { Some(s.to_string()) }
+}
+
+fn is_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -131,5 +163,13 @@ mod tests {
     fn full_replace() {
         let next = apply_changes("old", &[json!({"text": "new"})]);
         assert_eq!(next, "new");
+    }
+
+    #[test]
+    fn ident_full_and_partial() {
+        assert_eq!(ident_at("hello_world", 0, 3, false).as_deref(), Some("hello_world"));
+        assert_eq!(ident_at("hello_world", 0, 4, true).as_deref(), Some("hello"));
+        assert_eq!(ident_at("  foo  ", 0, 2, false).as_deref(), Some("foo"));
+        assert_eq!(ident_at("   ", 0, 1, false), None);
     }
 }

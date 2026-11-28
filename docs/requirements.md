@@ -20,7 +20,7 @@
 | REQ-CANCEL | MUST | T1 | `$/cancelRequest` 只发给已经收到原请求的上游。 |
 | REQ-PROGRESS | SHOULD | T1 | 上游进度 token 加上游名前缀再给编辑器，避免碰撞。 |
 | REQ-WINDOWS | SHOULD | T1 | Windows 拉起子进程带 `CREATE_NO_WINDOW`（Linux 无操作）。 |
-| REQ-NO-TAGS | MUST | T1 | T1 不读 tags、不调 ctags、不提供 `tags` 子命令。 |
+| REQ-NO-TAGS | MUST | T1 | T1 不建索引、不调 ctags、不提供 `tags` 子命令。 |
 | REQ-NO-INSTALL | MUST | T1 | T1 不提供 `install` 子命令，不下载 npm/GitHub 包。 |
 | REQ-CLI-SERVE | MUST | T1 | `lspmux` 与 `lspmux serve` 都进入语言服务器。`--config` / `LSPMUX_CONFIG` 可指定 TOML。 |
 | REQ-TESTS | MUST | T1 | 帧、合并、转发有自动测试；转发测试用假上游，不依赖本机语言服务器、不启动 Emacs。 |
@@ -31,11 +31,12 @@
 
 | ID | 级别 | 陈述 |
 |----|------|------|
-| REQ-TAGS | MUST | 替换 Emacs 的 citre。tags 与上游并列，按 `[[language]]` 独立开关（`servers` 空 = 不拉 LSP；`tags = false` = 不查索引；`[ctags].enable` 是总闸）。两个都开时 definition / hover / documentSymbol / workspace/symbol / completion 合并去重。诊断、references 不走 tags。`lspmux tags` 生成索引。查询不调用 `readtags`。 |
+| REQ-TAGS | MUST | 替换 Emacs 的 citre。tags 是进程内引擎（不拉 ctags-lsp 子进程），与上游按 `[[language]]` 独立开关。索引只落在用户缓存目录，不在仓库写 `tags` 文件，也没有 `tags` 子命令。范围是 eglot 的 workspace（通常为 git 根）；workspace 下若套多个仓，按嵌套根切 content root，第一次 didOpen 再索引，不扫未打开的兄弟仓。启动时加载到内存，过期文件才跑 Universal Ctags；`didSave` 按文件增量写回磁盘和内存。查询不调用 `ctags` / `readtags`。两个都开时 definition 按 URI+行去重并保留上游精确位置，hover / documentSymbol / workspace-symbol / completion 合并（补全 tags 项按 label 去重接在后面）。诊断、references 不走 tags。 |
 | REQ-INSTALL | MUST | `lspmux install` 把注册表里的包装进自有目录，转发用绝对路径 argv。 |
 
 ## 非目标（现在）
 
-- peek 窗口（数据用 definition 的 `Location[]`，界面留在编辑器）、自定义 LSP 方法
+- 单独的 peek 窗口（跳转用编辑器已有的 xref）、自定义 LSP 方法
+- 在项目仓库生成或读取 `tags` 文件；没有 `lspmux tags` 子命令
 - 安装 Node / ctags / 注册表以外的 server
 - 把本仓库变成 mason 那种上百个包的市场

@@ -6,7 +6,8 @@
 
 ```bash
 cargo install --path . --bin lspmux
-# eglot 把 HTML 指到 lspmux 即可（见 ~/.emacs.d 的 init-lsp.el）
+# eglot 全部 mode 只连 lspmux（见 ~/.emacs.d 的 init-lsp.el）
+# Emacs 配置把本仓钉在 vendor/lspmux submodule；那边 cargo install --path vendor/lspmux
 ```
 
 配置（没有文件时内置 HTML 三条）：

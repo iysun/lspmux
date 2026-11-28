@@ -6,7 +6,7 @@
 
 给只能挂一个语言服务器的编辑器（Emacs eglot）用的 **stdio LSP 多路复用器**。对编辑器扮演单个 server，对上游扮演客户端。
 
-当前里程碑：**stdio LSP 聚合**。Emacs 里所有 eglot 语言都只连 lspmux；按 `languageId` 懒启动上游。tags / `install` 还没做。
+当前里程碑：**stdio LSP 聚合 + tags 索引**。Emacs 里所有 eglot 语言都只连 lspmux；按 `languageId` 懒启动上游。tags 是进程内引擎（缓存目录落盘）。`install` 还没做。
 
 实现语言是 **Rust**（不是设计初稿里的 Go）。
 
@@ -43,6 +43,8 @@ cargo run --bin fake_upstream -- --name html
 cargo install --path . --bin lspmux
 ```
 
+Emacs 配置（`~/.emacs.d`）把本仓钉成 `vendor/lspmux` submodule。日常开发仍在本目录；推送 `main` 后到 emacs.d 里 `git submodule update --remote vendor/lspmux` 再装一遍。
+
 ## 目录
 
 ```
@@ -56,6 +58,7 @@ src/embed.rs             # HTML 的 script / style 切分
 src/merge.rs             # 多上游结果合并
 src/route.rs             # 方法 → 发给谁
 src/upstream.rs          # 子进程
+src/tags.rs              # 符号索引（ctags JSON → 缓存目录 → 内存查询）
 src/serve.rs             # 对编辑器的会话
 src/bin/fake_upstream.rs # 测试用假 LSP
 tests/                   # 集成测试（假上游，不启动 Emacs）
@@ -64,8 +67,8 @@ docs/                    # 需求与设计
 
 ## 硬约束
 
-- **不要往 stdout 打日志**。破坏 LSP 帧 = eglot 挂死。
-- 第一版 **不实现** `install`、`tags`、ctags 索引。配置里的 server 名对应 `argv`，用 PATH 或绝对路径拉起。T3 的目标是 **替换 citre**：tags 与上游并列（每语言可只开一路或两路都开），跳转和补全都走 mux，不是语义空了才顶上，也不再留 citre 当第二套 xref/capf。
+- **不要往 stdout 打日志**。破坏 LSP 帧 = eglot 挂死。日志走 stderr：默认 `lspmux=info`，`-v` 或 `LSPMUX_LOG=debug`。
+- 第一版 **不实现** `install`。配置里的 server 名对应 `argv`，用 PATH 或绝对路径拉起。T3 tags 已接入：进程内引擎，缓存目录落盘，不写仓库 `tags` 文件，查询不调用 `readtags`。
 - 替换 rass 就必须转发 **completion**（含 `completionItem/resolve` 回原上游）。这是相对初稿「第一版不做补全」的明确偏离，见需求 REQ-COMPLETION。
 - 合并规则改之前先改 `docs/design.md` 对应表，再改 `merge.rs` / `route.rs`，并补测试。
 - 接 eglot 只动 `user-lisp/init-lsp.el` 的 `eglot-server-programs`（全部 mode 指向 `lspmux`）。

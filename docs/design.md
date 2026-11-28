@@ -10,7 +10,7 @@ lspmux 是一个进程，对编辑器扮演单个语言服务器，对上游扮�
 flowchart LR
   editor["编辑器"] <-->|stdio| mux["lspmux"]
   mux --> up["上游语言服务器"]
-  mux --> tags["tags 内存索引（T3）"]
+  mux --> tags["落盘符号索引（T3）"]
   mux --> pkg["安装目录里的可执行文件（T4）"]
 ```
 
@@ -29,17 +29,15 @@ lspmux 把这三截收进同一个程序：转发、tags 源、安装。T1 只�
 lspmux 接管：
 
 - 按配置拉起零个或多个上游，转发 LSP（按 `languageId` 第一次用到再启动）。
-- 读工作区根的 `tags`，作为和上游并列的源（T3），不是语义空了才顶上。
+- 维护一份落盘的符号索引，查询时加载到内存，作为和上游并列的源（T3），不是语义空了才顶上。
 - 安装并记录第一版那几个 server 的启动 argv（T4）。
 
 编辑器继续做：
 
 - 选择哪个 buffer 连接 lspmux（eglot 的 `eglot-server-programs`）。
-- peek 窗口。协议里的 definition 返回位置列表；T3 之后用这份列表画，不再用 `citre-peek`。
+- 跳转 UI。协议里的 definition 返回位置列表；编辑器用 xref（`gd` / `M-.`）展示，不再用 `citre-peek`。
 
-Universal Ctags 是本机依赖。`lspmux tags` 调用 `PATH` 上的 `ctags` 来生成或更新索引。install 子命令不负责装 ctags。
-
-查询路径上不调用 `ctags`。启动（以及 `tags` 文件变化）时把文件读进内存，按符号名分组。
+Universal Ctags 是本机依赖，只在建索引 / 增量更新时调用。install 子命令不负责装 ctags。查询路径不调用 `ctags` 或 `readtags`。
 
 ## 命令
 
@@ -47,7 +45,6 @@ Universal Ctags 是本机依赖。`lspmux tags` 调用 `PATH` 上的 `ctags` 来
 |---|---|---|
 | `lspmux`、`lspmux serve` | 语言服务器，stdio。eglot 直接把这个 argv 配进 `eglot-server-programs` | T1 |
 | `lspmux install [name...]` | 把注册表里的包装进安装目录 | T4 |
-| `lspmux tags` | 在当前目录调 Universal Ctags，写出或更新 `./tags` | T3 |
 
 `serve` 不负责下载。二进制不在时，这一路上游视为没有；该语言若开了 tags，索引这一路照常。缺失写到 stderr。
 
@@ -83,7 +80,6 @@ argv = ["clangd"]
 
 [ctags]
 enable = true          # 总闸。false 时所有 language 都不读索引
-file = "tags"          # 相对工作区根
 symbol_timeout = "300ms"
 ```
 
@@ -133,19 +129,44 @@ T3。tags 是和上游并列的源，不是补位。某 `languageId` 是否查�
 
 | 方法 | 只 LSP | 只 tags | 两个都开 |
 |---|---|---|---|
-| definition、hover | 上游，合并去重 | 索引 | 上游结果和 tags 命中并在一起，按 URI+范围去重 |
+| definition、hover | 上游，合并去重 | 索引 | 上游与 tags 并在一起；definition 按 URI+行去重，冲突留上游 |
 | documentSymbol | 上游（有层级优先） | 扁平 `SymbolInformation` | 上游非空则保留其形状，再接索引里合并键没见过的项 |
 | workspace/symbol | 上游拼接 | 索引里对得上查询串的项 | 先上游（`symbol_timeout` 内），再接索引里没见过的项 |
 | references、formatting、rename、codeAction、诊断 | 上游；没有上游就空 | 空 | 只有上游 |
 | completion | 上游（T1 已做） | 索引（kind / signature 做 `detail`） | 上游与 tags 拼接，tags 项 `label` 去重后接在后面 |
 
-两个都开时 definition 会同时出现语义位置和同名 tags 命中，ctags 没有类型作用域。这是开关语义的代价，由编辑器列出 `Location[]`（peek 的数据）。不要改回「上游非空就丢掉 tags」。
+两个都开时 **按 URI+行去重，冲突留上游的精确位置**，丢掉 tags 那条。tags 独有的符号（上游没报到的文件/名字）仍然留下。这不是「上游非空就丢掉全部 tags」，也不是把列号为 0 的 tags 命中和 LSP 的精确 range 当成两条。剩余多于一条时由编辑器列出 `Location[]`（peek 的数据）。
 
 tags 的位置经常只有行号和 ex pattern。列号在那一行里再搜符号；pattern 行则先在文件里找回那一行。找不到列时用 0。
 
 ## 索引
 
-T3。路径：工作区根 + 配置里的 `ctags.file`。格式 Universal Ctags。启动时读完，mtime 变化时整表换掉。
+T3。tags 是 **进程内引擎**，不是再拉一个 `ctags-lsp` 子进程。
+
+对标 CLion / IntelliJ 的 stub index：**磁盘是权威缓存，内存是查询热路径**。不是 ctags-lsp 那种每次启动对工作区全量扫一遍只放 RAM。eglot 每个项目起一个 lspmux，全量扫会把打开项目变慢，重启也白干。
+
+索引范围跟 eglot 的 workspace 走（`workspaceFolders` / `rootUri`），不是「Emacs 启动时的当前目录」。本机 `project.el` 默认是 **git 根**：`~/work/projects` 下每个仓各自一个 eglot、各自一个 lspmux、各自一份缓存。不同语言的兄弟仓互不扫描、符号也不会混在一个 `main` 里。这是主路径。
+
+若某个 workspace 根下面还套着多个 `.git` / `Cargo.toml` / `go.mod` / `compile_commands.json`（把整个工作目录当成一个项目打开时）：
+
+- 把这些嵌套根当成 **content root**（对标 CLion 的 module），不要对父目录整树 `ctags -R`。
+- 某个 content root 里第一次 `didOpen` 才索引它；没打开过的兄弟仓不扫。
+- 跨仓跳转只覆盖已经编入索引的那些仓。
+
+单仓多语言（一个 git 里既有 Rust 又有 Python）：仍是一个 mux。LSP 按 `languageId` 懒启动；tags 索引是语言无关的，ctags 一次扫这个仓。
+
+落盘位置在用户缓存目录，**不进仓库**（CLion 的索引在 IDE system/index，不在项目树里）：
+
+- Linux：`$XDG_CACHE_HOME/lspmux/indexes/<工作区根哈希>/`
+- Windows：`%LOCALAPPDATA%\lspmux\indexes\<哈希>\`
+
+里面是 mux 自己的格式（JSONL 或等价），外加一份「路径 → mtime」清单。启动时读进内存，按符号名分组。清单显示某文件过期、或缓存不存在，才对该文件（或整库）跑 Universal Ctags（`--output-format=json`，`--fields=+nksS`），写回磁盘和内存。
+
+`didSave`：只对该文件跑 ctags，替换内存和磁盘里属于它的项。
+
+**不在项目仓库写 `tags` 文件**，也没有 `lspmux tags` 子命令。传统 tags 是 citre / Vim 的产物，mux 不生成、不读取。
+
+查询不调用 `ctags` / `readtags`。
 
 ## 安装
 
@@ -159,9 +180,9 @@ T4。注册表随程序走。第一版包名：`clangd`、`pyright`、`typescrip
 - 配置：内置 HTML 默认 + 用户 TOML + 可选工作区覆盖。
 - 假上游测试；Emacs HTML 条目优先 lspmux。
 
-不做：tags、install、peek 界面、自定义 LSP 方法。
+不做：install、peek 界面、自定义 LSP 方法。
 
-T3 的完成标准是 **换掉 citre**。eglot 只连 lspmux；跳转、hover、符号、补全、生成/更新 `tags` 都不再经过 citre。Emacs 侧卸掉 `citre` 包、`init-navigation`、xref 抢优先级、以及 `citre-completion-at-point`。`SPC c` / `SPC u` 改调 `lspmux tags`。`SPC p` 改成基于 eglot 位置列表的 peek（窗口仍在编辑器）。本机不再需要 `readtags`（mux 自己读 tags 文件）；`ctags` 仍给 `lspmux tags` 用。
+T3 的完成标准是 **换掉 citre**。eglot 只连 lspmux；跳转、hover、符号、补全都由 mux 的上游和/或缓存目录里的索引出。Emacs 侧卸掉 `citre` 包、xref 抢优先级、`citre-completion-at-point`，以及 `SPC c` / `SPC u` / `SPC p`。跳转用已有的 `gd` / `M-.`（xref）；多条时出 *xref*，不再单独做 peek。本机不再需要 `readtags`；`ctags` 只在建索引和增量时用，输出进缓存目录，不进仓库。
 
 ## 实现之后怎么接 Emacs
 

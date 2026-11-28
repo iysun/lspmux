@@ -6,4 +6,5 @@ pub mod route;
 pub mod rpc;
 pub mod serve;
 pub mod stdio;
+pub mod tags;
 pub mod upstream;
