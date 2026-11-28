@@ -49,8 +49,7 @@ struct Session {
     upstreams: HashMap<String, Upstream>,
     ready: bool,
     pending_init: HashSet<String>,
-    init_parts: Vec<PayloadItem>,
-    editor_init_id: Option<RequestId>,
+    init_params: Value,
     queued: VecDeque<Rpc>,
     documents: HashMap<String, Document>,
     inflight: HashMap<RequestId, Inflight>,
@@ -115,8 +114,7 @@ where
         upstreams: HashMap::new(),
         ready: false,
         pending_init: HashSet::new(),
-        init_parts: Vec::new(),
-        editor_init_id: None,
+        init_params: json!({}),
         queued: VecDeque::new(),
         documents: HashMap::new(),
         inflight: HashMap::new(),
@@ -159,9 +157,18 @@ where
 
 impl Session {
     fn on_editor(&mut self, msg: Rpc) {
-        if !self.ready && msg.method() != Some("initialize") {
-            self.queued.push_back(msg);
-            return;
+        if msg.method() != Some("initialize") {
+            if !self.ready {
+                self.queued.push_back(msg);
+                return;
+            }
+            if let Some(lang) = self.language_of(&msg) {
+                self.start_language(&lang);
+            }
+            if !self.pending_init.is_empty() {
+                self.queued.push_back(msg);
+                return;
+            }
         }
         if msg.is_request() {
             let id = msg.id().expect("request id");
@@ -347,31 +354,41 @@ impl Session {
         }
     }
 
-    fn begin_initialize(&mut self, id: RequestId, params: Value) {
-        if let Some(root) = workspace_root(&params) {
-            self.config.overlay_workspace(&root);
+    fn language_of(&self, msg: &Rpc) -> Option<String> {
+        let params = msg.params();
+        if msg.method() == Some("textDocument/didOpen") {
+            return params
+                .pointer("/textDocument/languageId")
+                .and_then(Value::as_str)
+                .map(str::to_string);
         }
-        self.editor_init_id = Some(id);
-        let init_params = prepare_init_params(&params);
+        params
+            .pointer("/textDocument/uri")
+            .and_then(Value::as_str)
+            .and_then(|uri| self.documents.get(uri).map(|d| d.language_id.clone()))
+    }
 
-        let specs: Vec<_> = self
+    fn start_language(&mut self, language_id: &str) {
+        let specs: Vec<(String, Vec<String>)> = self
             .config
-            .unique_servers()
+            .servers_for(language_id)
             .into_iter()
             .map(|s| (s.name.clone(), s.argv.clone()))
             .collect();
-
-        if specs.is_empty() {
-            self.finish_initialize();
-            return;
-        }
-
+        let mut spawned = false;
         for (name, argv) in specs {
+            if self.upstreams.contains_key(&name) || self.pending_init.contains(&name) {
+                continue;
+            }
             match upstream::spawn(name.clone(), &argv, self.up_tx.clone()) {
                 Ok(Spawned { name, stdin, child }) => {
                     self.send_raw(
                         &stdin,
-                        Rpc::request(RequestId::Number(0), "initialize", init_params.clone()),
+                        Rpc::request(
+                            RequestId::String("lspmux-init".into()),
+                            "initialize",
+                            self.init_params.clone(),
+                        ),
                     );
                     self.pending_init.insert(name.clone());
                     self.upstreams.insert(
@@ -383,40 +400,33 @@ impl Session {
                             _child: child,
                         },
                     );
+                    spawned = true;
                 }
                 Err(err) => tracing::warn!(%err, "skipping upstream"),
             }
         }
-
-        if self.pending_init.is_empty() {
-            self.finish_initialize();
-            return;
+        if spawned {
+            let tx = self.event_tx.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(INIT_TIMEOUT).await;
+                let _ = tx.send(Event::InitTimeout);
+            });
         }
-
-        let tx = self.event_tx.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(INIT_TIMEOUT).await;
-            let _ = tx.send(Event::InitTimeout);
-        });
     }
 
-    fn finish_initialize(&mut self) {
-        if self.ready {
-            return;
+    fn begin_initialize(&mut self, id: RequestId, params: Value) {
+        if let Some(root) = workspace_root(&params) {
+            self.config.overlay_workspace(&root);
         }
+        self.init_params = prepare_init_params(&params);
         self.ready = true;
-        self.pending_init.clear();
-        let merged = if self.init_parts.is_empty() {
-            synthetic_initialize()
-        } else {
-            merge_responses("initialize", &self.init_parts).payload
-        };
-        if let Some(id) = self.editor_init_id.take() {
-            self.to_editor.send(Rpc::response_ok(id, merged)).ok();
-        }
-        for name in self.upstreams.keys().cloned().collect::<Vec<_>>() {
-            self.send_up(&name, Rpc::notify("initialized", json!({})));
-        }
+        self.to_editor
+            .send(Rpc::response_ok(id, synthetic_initialize()))
+            .ok();
+        self.flush_queued();
+    }
+
+    fn flush_queued(&mut self) {
         let queued: Vec<_> = self.queued.drain(..).collect();
         for msg in queued {
             if msg.method() == Some("initialized") {
@@ -426,54 +436,54 @@ impl Session {
         }
     }
 
+    fn on_upstream_initialized(&mut self, name: &str, msg: &Rpc) {
+        if let Some(up) = self.upstreams.get_mut(name) {
+            let payload = msg.payload();
+            if !msg.is_error() {
+                up.caps = payload
+                    .get("capabilities")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                up.sync_kind = sync_kind(&payload);
+                if let Some(cmds) = payload
+                    .pointer("/capabilities/executeCommandProvider/commands")
+                    .and_then(Value::as_array)
+                {
+                    for c in cmds {
+                        if let Some(s) = c.as_str() {
+                            self.commands.insert(s.to_string(), name.to_string());
+                        }
+                    }
+                }
+                self.send_up(name, Rpc::notify("initialized", json!({})));
+            }
+        }
+        self.pending_init.remove(name);
+        if self.pending_init.is_empty() {
+            self.flush_queued();
+        }
+    }
+
     fn on_init_timeout(&mut self) {
-        if self.ready {
+        if self.pending_init.is_empty() {
             return;
         }
         tracing::warn!(
             missing = ?self.pending_init,
-            "initialize timed out; dropping remaining upstreams"
+            "upstream initialize timed out; dropping remaining"
         );
         let missing: Vec<_> = self.pending_init.drain().collect();
         for name in missing {
             self.upstreams.remove(&name);
         }
-        self.finish_initialize();
+        self.flush_queued();
     }
 
     fn on_upstream(&mut self, name: &str, msg: Rpc) {
         if msg.is_response() {
             let Some(id) = msg.id() else { return };
-            if !self.ready {
-                if let Some(up) = self.upstreams.get_mut(name) {
-                    let payload = msg.payload();
-                    if !msg.is_error() {
-                        up.caps = payload
-                            .get("capabilities")
-                            .cloned()
-                            .unwrap_or_else(|| json!({}));
-                        up.sync_kind = sync_kind(&payload);
-                        if let Some(cmds) = payload
-                            .pointer("/capabilities/executeCommandProvider/commands")
-                            .and_then(Value::as_array)
-                        {
-                            for c in cmds {
-                                if let Some(s) = c.as_str() {
-                                    self.commands.insert(s.to_string(), name.to_string());
-                                }
-                            }
-                        }
-                    }
-                    self.init_parts.push(PayloadItem {
-                        server: name.to_string(),
-                        payload,
-                        is_error: msg.is_error(),
-                    });
-                }
-                self.pending_init.remove(name);
-                if self.pending_init.is_empty() {
-                    self.finish_initialize();
-                }
+            if self.pending_init.contains(name) {
+                self.on_upstream_initialized(name, &msg);
                 return;
             }
 
@@ -561,11 +571,8 @@ impl Session {
 
     fn on_upstream_closed(&mut self, name: &str) {
         self.upstreams.remove(name);
-        if !self.ready {
-            self.pending_init.remove(name);
-            if self.pending_init.is_empty() {
-                self.finish_initialize();
-            }
+        if self.pending_init.remove(name) && self.pending_init.is_empty() {
+            self.flush_queued();
         }
         let timed_out: Vec<_> = self
             .inflight

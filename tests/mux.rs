@@ -123,13 +123,12 @@ async fn handshake(client: &mut Client) -> Value {
 }
 
 #[tokio::test]
-async fn initialize_merges_server_names() {
+async fn initialize_answers_before_upstreams() {
     let mut c = start(html_pair()).await;
     let result = handshake(&mut c).await;
-    let name = result["serverInfo"]["name"].as_str().unwrap();
-    assert!(name.contains("html"), "{name}");
-    assert!(name.contains("css"), "{name}");
+    assert_eq!(result["serverInfo"]["name"], "lspmux");
     assert_eq!(result["capabilities"]["textDocumentSync"]["change"], 2);
+    assert!(result["capabilities"]["completionProvider"].is_object());
 }
 
 #[tokio::test]

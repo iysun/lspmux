@@ -28,7 +28,7 @@ lspmux 把这三截收进同一个程序：转发、tags 补位、安装。T1 �
 
 lspmux 接管：
 
-- 按配置拉起零个或多个上游，转发 LSP（T1：initialize 时拉起配置里出现过的全部 server）。
+- 按配置拉起零个或多个上游，转发 LSP（按 `languageId` 第一次用到再启动）。
 - 读工作区根的 `tags`，在约定的方法上补位（T3）。
 - 安装并记录第一版那几个 server 的启动 argv（T4）。
 
@@ -54,7 +54,7 @@ Universal Ctags 是本机依赖。`lspmux tags` 调用 `PATH` 上的 `ctags` 来
 
 ## 配置
 
-两份 TOML，字段相同。用户配置是主体；工作区根如果有 `lspmux.toml`，按 `languageId` 覆盖服务器列表。没有用户文件时用内置 HTML 默认（与 rass `html.py` 相同的三条 argv）。
+两份 TOML，字段相同。用户配置是主体；工作区根如果有 `lspmux.toml`，按 `languageId` 覆盖服务器列表。没有用户文件时用内置语言表（C/Python/JS/HTML/CSS/Go/Rust 的 PATH argv）。
 
 用户配置与安装目录：
 
@@ -89,7 +89,7 @@ T1 的 `servers` 是上面 `[[server]]` 的 `name`，argv 直接拉起。T4 起�
 
 ## 生命周期
 
-T1：`initialize` 里拿到 `workspaceFolders`（没有则用 `rootUri`），叠工作区配置，然后拉起配置里出现过的全部上游，把编辑器的 `initialize` 转给它们，合并能力后再应答编辑器。某条拉起失败或 initialize 超时，丢掉这一路。
+`initialize` 里拿到 `workspaceFolders`（没有则用 `rootUri`），叠工作区配置，立刻用合成能力应答编辑器。某 `languageId` 第一次 `didOpen`（或带该文档的请求）时才拉起对应上游，把存下的 `initialize` 转给它们；拉起失败或超时则丢掉这一路。
 
 对编辑器使用 Incremental，自己留着文档文本。每个上游在它自己的 `initialize` 里协商同步方式，lspmux 把增量翻译成那个上游要的形态。
 
@@ -99,7 +99,7 @@ T1：`initialize` 里拿到 `workspaceFolders`（没有则用 `rootUri`），叠
 
 取消（`$/cancelRequest`）只转给已经收到原请求的上游。进度 token 在 lspmux 里加包名前缀再转给编辑器，避免两个上游撞 token。
 
-T3 起才按设计初稿做懒启动：initialize 时不启动上游，能力分 tags 可独立完成的和「至少有一个语义服务器就声明、真正调用再懒启动」两类。T1 不做懒启动，因为 HTML 替换需要真实的 completion triggerCharacters。
+对编辑器的能力是合成的（含 completion triggerCharacters）；上游真实能力只用于内部路由。动态注册补未知能力仍未做。
 
 ## 多个上游怎么发
 
@@ -157,7 +157,7 @@ citre 可以从跳转链里拿掉的条件仍是 T3 的事。补全在 T1 已走
 
 ## 实现之后怎么接 Emacs
 
-改 `user-lisp/init-lsp.el` 的 `eglot-server-programs`，HTML 优先 `lspmux`，保留 rass 与纯 html 回退。其它 mode 仍直连 clangd / pyright / typescript，直到 T3 再统一。
+改 `user-lisp/init-lsp.el` 的 `eglot-server-programs`，所有托管 mode 只指向 `lspmux`。
 
 `languageId` 沿用 eglot 现在的映射：`html`（以及以后的 `c`、`cpp`、`python`、`javascript`、`typescript`、`typescriptreact`）。
 
@@ -169,7 +169,7 @@ citre 可以从跳转链里拿掉的条件仍是 T3 的事。补全在 T1 已走
 
 ## 已知取舍
 
-- T1 在 initialize 时拉起配置里全部上游。配置里若将来堆上 C/Python，打开 HTML 也会暖机它们。懒启动是 T3 前后的事。
+- 对编辑器的 initialize 用合成能力，上游按语言懒启动。打开 HTML 不会拉 clangd。
 - formatting 和 rename 在多上游时只走列表里第一个声明了该能力的。HTML 里嵌的 JS 不会被 typescript 那一路格式化或重命名。
 - `workspace/symbol` 的上游部分有超时（T3 与 tags 一起收紧）；T1 用通用聚合超时（3s），超时带着已经拿到的结果返回。
 - 补全 item 的 `data` 会被包一层 lspmux 标记，好把 resolve 送回原上游。

@@ -6,7 +6,7 @@
 
 给只能挂一个语言服务器的编辑器（Emacs eglot）用的 **stdio LSP 多路复用器**。对编辑器扮演单个 server，对上游扮演客户端。
 
-当前里程碑：**用 Rust 实现 LSP 聚合，替换 Emacs 里的 rass HTML 预设**（vscode-html + vscode-css + typescript-language-server）。tags 补位和 `install` 子命令还没做，不要提前铺开。
+当前里程碑：**stdio LSP 聚合**。Emacs 里所有 eglot 语言都只连 lspmux；按 `languageId` 懒启动上游。tags / `install` 还没做。
 
 实现语言是 **Rust**（不是设计初稿里的 Go）。
 
@@ -67,7 +67,7 @@ docs/                    # 需求与设计
 - 第一版 **不实现** `install`、`tags`、ctags 索引。配置里的 server 名对应 `argv`，用 PATH 或绝对路径拉起。
 - 替换 rass 就必须转发 **completion**（含 `completionItem/resolve` 回原上游）。这是相对初稿「第一版不做补全」的明确偏离，见需求 REQ-COMPLETION。
 - 合并规则改之前先改 `docs/design.md` 对应表，再改 `merge.rs` / `route.rs`，并补测试。
-- 不要改 Emacs 配置仓库里与本任务无关的文件。接 eglot 只动 `user-lisp/init-lsp.el` 的 HTML server 条目，以及 `AGENTS.md` 里过时的 rass 描述。
+- 接 eglot 只动 `user-lisp/init-lsp.el` 的 `eglot-server-programs`（全部 mode 指向 `lspmux`）。
 - 不要把本机绝对路径写进默认配置；测试里用 `CARGO_BIN_EXE_*`。
 
 ## 怎么改

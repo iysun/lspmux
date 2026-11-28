@@ -1,8 +1,64 @@
-# Built-in default: same trio as ~/.emacs.d/scripts/rass/html.py
+# Built-in languages for Emacs eglot (PATH argv, not installed by lspmux).
+
+[[language]]
+id = "c"
+servers = ["clangd"]
+
+[[language]]
+id = "cpp"
+servers = ["clangd"]
+
+[[language]]
+id = "python"
+servers = ["pyright"]
+
+[[language]]
+id = "javascript"
+servers = ["typescript"]
+
+[[language]]
+id = "typescript"
+servers = ["typescript"]
+
+[[language]]
+id = "typescriptreact"
+servers = ["typescript"]
 
 [[language]]
 id = "html"
 servers = ["vscode-html", "vscode-css", "typescript"]
+
+[[language]]
+id = "css"
+servers = ["vscode-css"]
+
+[[language]]
+id = "go"
+servers = ["gopls"]
+
+[[language]]
+id = "go.mod"
+servers = ["gopls"]
+
+[[language]]
+id = "go.work"
+servers = ["gopls"]
+
+[[language]]
+id = "rust"
+servers = ["rust-analyzer"]
+
+[[server]]
+name = "clangd"
+argv = ["clangd"]
+
+[[server]]
+name = "pyright"
+argv = ["pyright-langserver", "--stdio"]
+
+[[server]]
+name = "typescript"
+argv = ["typescript-language-server", "--stdio"]
 
 [[server]]
 name = "vscode-html"
@@ -13,5 +69,9 @@ name = "vscode-css"
 argv = ["vscode-css-language-server", "--stdio"]
 
 [[server]]
-name = "typescript"
-argv = ["typescript-language-server", "--stdio"]
+name = "gopls"
+argv = ["gopls"]
+
+[[server]]
+name = "rust-analyzer"
+argv = ["rust-analyzer"]

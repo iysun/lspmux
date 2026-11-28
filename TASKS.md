@@ -4,7 +4,14 @@
 
 ## 进行中
 
-### T2 — 接真实 HTML 语言服务器冒烟
+### T1b — 全部语言走 lspmux（懒启动）
+
+- [x] initialize 立刻应答合成能力；按 languageId 第一次用到再拉上游
+- [x] 内置配置覆盖 Emacs 现有语言（c/cpp/python/js/ts/html/css/go/rust）
+- [x] Emacs `eglot-server-programs` 全部指向 `lspmux`
+- [x] `cargo test` 通过
+
+### T2 — 接真实语言服务器冒烟
 
 本机 PATH 上装好三个 npm 语言服务器后，用 eglot 打开 HTML：诊断、定义、补全分别来自三个上游。缺二进制时记到记忆 issue，不要改 mux 去猜 `.cmd`（那是 T4）。
 
@@ -39,7 +46,6 @@
 
 ## 以后
 
-- 按 `languageId` 懒启动（现在是 initialize 时拉起配置里出现过的全部上游；HTML 替换够用）
 - 动态注册补 initialize 时未知的能力
 - 多个 formatting / rename 上游（现在只走列表第一个）
 - 许可证

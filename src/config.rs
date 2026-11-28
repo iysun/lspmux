@@ -184,6 +184,15 @@ mod tests {
     }
 
     #[test]
+    fn builtin_maps_emacs_languages() {
+        let cfg = Config::builtin();
+        assert_eq!(cfg.servers_for("cpp")[0].name, "clangd");
+        assert_eq!(cfg.servers_for("python")[0].name, "pyright");
+        assert_eq!(cfg.servers_for("go")[0].name, "gopls");
+        assert_eq!(cfg.servers_for("rust")[0].name, "rust-analyzer");
+    }
+
+    #[test]
     fn workspace_overrides_language_servers() {
         let mut cfg = Config::builtin();
         cfg.overlay(
