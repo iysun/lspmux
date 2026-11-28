@@ -19,7 +19,29 @@
 (defvar yas-minor-mode)
 
 (defconst lspmux-async--menu-buffer " *lspmux-async*")
+(defconst lspmux-async--rows 12)
+;; 主题里 corfu 也是 tooltip / highlight / border。包可以不加载，外观沿用这几张脸。
+(defgroup lspmux-async nil
+  "异步补全菜单。"
+  :group 'faces)
+(defface lspmux-async-default '((t :inherit tooltip)) "菜单底。" :group 'lspmux-async)
+(defface lspmux-async-current '((t :inherit highlight)) "当前候选。" :group 'lspmux-async)
+(defface lspmux-async-annotation '((t :inherit completions-annotations)) "类型或详情。" :group 'lspmux-async)
+(defface lspmux-async-border '((t :inherit border)) "边框。" :group 'lspmux-async)
+(defface lspmux-async-deprecated '((t :inherit completions-group-separator)) "已弃用。" :group 'lspmux-async)
+(defface lspmux-async-bar
+  '((((background dark)) :background "#a8a8a8")
+    (((background light)) :background "#505050")
+    (t :background "gray"))
+  "滚动条。"
+  :group 'lspmux-async)
+(defconst lspmux-async--kind-names
+  [nil "Text" "Method" "Function" "Constructor" "Field" "Variable"
+       "Class" "Interface" "Module" "Property" "Unit" "Value" "Enum"
+       "Keyword" "Snippet" "Color" "File" "Reference" "Folder"
+       "EnumMember" "Constant" "Struct" "Event" "Operator" "TypeParameter"])
 (defvar lspmux-async-menu-mode)
+(defvar lspmux-async-mode)
 (defvar iys-notify-persist-commands)
 (declare-function evil-define-key* "evil")
 (declare-function evil-define-minor-mode-key "evil")
@@ -31,7 +53,12 @@
 (defvar-local lspmux-async--hover-tick 0)
 (defvar-local lspmux-async--definition-tick 0)
 (defvar-local lspmux-async--resolve-tick 0)
+(defvar lspmux-async-auto nil
+  "非 nil 时，打字停一下就弹出菜单。nil 时只有 \\[lspmux-async-complete] 才弹。")
+(defvar lspmux-async-local-capfs nil
+  "本地候选。capf 列表，或一个返回该列表的函数。")
 (defvar-local lspmux-async--items nil)
+(defvar-local lspmux-async--local nil)
 (defvar-local lspmux-async--shown nil)
 (defvar-local lspmux-async--index 0)
 (defvar-local lspmux-async--start nil)
@@ -87,11 +114,19 @@
 (defun lspmux-async--true-p (value)
   (and value (not (eq value :json-false))))
 
+(defun lspmux-async--text (item)
+  (or (plist-get item :filterText) (plist-get item :label) ""))
+
 (defun lspmux-async--match (item prefix)
+  "用当前 `completion-styles' 过滤。orderless 开着时和以前 corfu 同一套规则。"
   (or (string-empty-p prefix)
-      (string-prefix-p prefix
-                       (or (plist-get item :filterText) (plist-get item :label) "")
-                       t)))
+      (let* ((text (lspmux-async--text item))
+             (completion-ignore-case t)
+             (hit (condition-case nil
+                      (completion-all-completions
+                       prefix (list text) nil (length prefix))
+                    (error (string-prefix-p prefix text t)))))
+        (if (eq hit t) t hit))))
 
 (defun lspmux-async--markup (contents)
   (cond
@@ -125,35 +160,158 @@
     (setq lspmux-async--resolve-timer nil))
   (lspmux-async--dismiss))
 
+(defun lspmux-async--color (face attr)
+  (let ((v (face-attribute face attr nil t)))
+    (if (or (null v) (eq v 'unspecified)) nil v)))
+
+(defun lspmux-async--note (item)
+  "右侧注释：详情优先，否则用补全种类。"
+  (let* ((details (plist-get item :labelDetails))
+         (detail (or (plist-get item :detail)
+                     (and (listp details)
+                          (or (plist-get details :detail)
+                              (plist-get details :description)))))
+         (kind (plist-get item :kind))
+         (name (and (integerp kind)
+                    (< kind (length lspmux-async--kind-names))
+                    (aref lspmux-async--kind-names kind))))
+    (cond ((and (stringp detail) (not (string-empty-p detail))) detail)
+          ((stringp name) name)
+          (t ""))))
+
+(defun lspmux-async--pad (text width)
+  (let ((shown (truncate-string-to-width text width 0 ?\s)))
+    (concat shown (make-string (max 0 (- width (string-width shown))) ?\s))))
+
+(defun lspmux-async--line (item prefix current label-w note-w thumb)
+  (let* ((label (or (plist-get item :label) ""))
+         (hit (let ((n (min (length prefix) (length label)))
+                    (i 0))
+                (while (and (< i n)
+                            (eq (downcase (aref prefix i))
+                                (downcase (aref label i))))
+                  (setq i (1+ i)))
+                i))
+         (body (concat (propertize (substring label 0 hit)
+                                   'face 'completions-common-part)
+                       (substring label hit)))
+         (line (concat " "
+                       (lspmux-async--pad body label-w)
+                       (if (> note-w 0)
+                           (concat "  "
+                                   (propertize (lspmux-async--pad (lspmux-async--note item) note-w)
+                                               'face 'lspmux-async-annotation))
+                         "")
+                       (propertize " " 'face (if thumb 'lspmux-async-bar 'lspmux-async-default)))))
+    (when (lspmux-async--deprecated-p item)
+      (add-face-text-property 0 (length line) 'lspmux-async-deprecated 'append line))
+    (when current
+      (add-face-text-property 0 (length line) 'lspmux-async-current 'append line))
+    line))
+
+(defun lspmux-async--deprecated-p (item)
+  (or (lspmux-async--true-p (plist-get item :deprecated))
+      (seq-some (lambda (tag) (eq tag 1))
+                (lspmux-async--list (plist-get item :tags)))))
+
 (defun lspmux-async--popup ()
   (lspmux-async-menu-mode 1)
   (when (lspmux-async--posframe-p)
     (let* ((items lspmux-async--shown)
            (index lspmux-async--index)
-           (start (max 0 (min index (max 0 (- (length items) 12)))))
-           (window (seq-subseq items start (min (length items) (+ start 12))))
-           (i start))
+           (start (max 0 (min index (max 0 (- (length items) lspmux-async--rows)))))
+           (window (seq-subseq items start (min (length items) (+ start lspmux-async--rows))))
+           (n (length items))
+           (vis (length window))
+           (thumb-h (max 1 (round (* vis (/ (float vis) (max n 1))))))
+           (thumb-at (if (<= n vis) 0
+                       (round (* (- vis thumb-h)
+                                 (/ (float start) (max 1 (- n vis)))))))
+           (prefix (lspmux-async--prefix))
+           (label-w (min 48 (apply #'max 1 (mapcar (lambda (it)
+                                                     (string-width (or (plist-get it :label) "")))
+                                                   window))))
+           (note-w (min 36 (apply #'max 0 (mapcar (lambda (it)
+                                                    (string-width (lspmux-async--note it)))
+                                                  window))))
+           (row 0)
+           (bg (lspmux-async--color 'lspmux-async-default :background))
+           (fg (lspmux-async--color 'lspmux-async-default :foreground))
+           (border (or (lspmux-async--color 'lspmux-async-border :background)
+                       (lspmux-async--color 'border :background))))
       (with-current-buffer (get-buffer-create lspmux-async--menu-buffer)
         (erase-buffer)
+        (setq truncate-lines t)
         (dolist (item window)
-          (insert (propertize (or (plist-get item :label) "")
-                              'face (if (= i index) 'highlight 'default))
+          (insert (lspmux-async--line item prefix (= (+ start row) index)
+                                      label-w note-w
+                                      (<= thumb-at row (+ thumb-at thumb-h -1)))
                   "\n")
-          (setq i (1+ i)))
-        (when (< i (length items))
-          (insert (propertize (format "+%d" (- (length items) i)) 'face 'shadow))))
-      (posframe-show lspmux-async--menu-buffer
-                     :position (point)
-                     :internal-border-width 1
-                     :accept-focus nil
-                     :max-height 14
-                     :override-parameters '((cursor-type . nil)
-                                            (no-accept-focus . t))))))
+          (setq row (1+ row))))
+      (apply #'posframe-show
+             (append
+              (list lspmux-async--menu-buffer
+                    :position (point)
+                    :internal-border-width 1
+                    :accept-focus nil
+                    :max-height (1+ lspmux-async--rows)
+                    :override-parameters '((cursor-type . nil)
+                                           (no-accept-focus . t)))
+              (and (stringp bg) (list :background-color bg))
+              (and (stringp fg) (list :foreground-color fg))
+              (and (stringp border) (list :internal-border-color border)))))))
+
+(defun lspmux-async--local-capfs ()
+  (if (functionp lspmux-async-local-capfs)
+      (funcall lspmux-async-local-capfs)
+    lspmux-async-local-capfs))
+
+(defun lspmux-async--local-items ()
+  "从本地 capf 取候选。这些调用不发 LSP 请求。"
+  (let (items)
+    (dolist (fn (lspmux-async--local-capfs))
+      (when (functionp fn)
+        (when-let* ((res (funcall fn)))
+          (when (and (listp res) (numberp (nth 0 res)) (numberp (nth 1 res)))
+            (let* ((beg (nth 0 res))
+                   (table (nth 2 res))
+                   (annotate (plist-get (nthcdr 3 res) :annotation-function))
+                   (prefix (buffer-substring-no-properties
+                            beg (min (point) (nth 1 res))))
+                   (cands (condition-case nil
+                              (all-completions prefix table)
+                            (error nil))))
+              (dolist (cand (seq-take cands 80))
+                (when (stringp cand)
+                  (push (list :label cand
+                              :insertText cand
+                              :detail (and (functionp annotate)
+                                           (condition-case nil
+                                               (funcall annotate cand)
+                                             (error nil)))
+                              :lspmux-async-local t
+                              :beg beg)
+                        items))))))))
+    (nreverse items)))
+
+(defun lspmux-async--refresh-local ()
+  (setq lspmux-async--local (lspmux-async--local-items)))
+
+(defun lspmux-async--candidates ()
+  "LSP 在前。同名时留下 LSP 那条，本地词只补缺。"
+  (let ((seen (make-hash-table :test 'equal))
+        out)
+    (dolist (item (append lspmux-async--items lspmux-async--local))
+      (let ((label (or (plist-get item :label) "")))
+        (unless (or (string-empty-p label) (gethash label seen))
+          (puthash label t seen)
+          (push item out))))
+    (nreverse out)))
 
 (defun lspmux-async--narrow (prefix)
   (let* ((selected (nth lspmux-async--index lspmux-async--shown))
          (shown (seq-filter (lambda (item) (lspmux-async--match item prefix))
-                            lspmux-async--items))
+                            (lspmux-async--candidates)))
          (index (or (seq-position shown selected #'eq) 0))
          (same (and lspmux-async-menu-mode
                     (equal shown lspmux-async--shown)
@@ -172,16 +330,17 @@
     (if (not (or force (>= (length prefix) 1) (lspmux-async--trigger-p)))
         (when lspmux-async-menu-mode
           (lspmux-async-hide))
-      (when lspmux-async--items
-        (lspmux-async--narrow prefix))
-      (setq lspmux-async--complete-tick (1+ lspmux-async--complete-tick))
-      (lspmux-async--remember 'complete lspmux-async--complete-tick)
-      (lspmux-async--notify
-       :lspmux/complete
-       (list :uri (lspmux-async--uri)
-             :position (eglot--pos-to-lsp-position)
-             :tick lspmux-async--complete-tick
-             :prefix prefix)))))
+      (lspmux-async--refresh-local)
+      (lspmux-async--narrow prefix)
+      (when (lspmux-async--server)
+        (setq lspmux-async--complete-tick (1+ lspmux-async--complete-tick))
+        (lspmux-async--remember 'complete lspmux-async--complete-tick)
+        (lspmux-async--notify
+         :lspmux/complete
+         (list :uri (lspmux-async--uri)
+               :position (eglot--pos-to-lsp-position)
+               :tick lspmux-async--complete-tick
+               :prefix prefix))))))
 
 (defun lspmux-async--schedule ()
   (when (timerp lspmux-async--timer)
@@ -193,22 +352,25 @@
            (lambda ()
              (when (buffer-live-p buf)
                (with-current-buffer buf
-                 (when (lspmux-async--server)
+                 (when lspmux-async-mode
                    (lspmux-async--request)))))))))
 
 (defun lspmux-async--post-command ()
   (cond
-   ((memq this-command '(lspmux-async-next lspmux-async-prev lspmux-async-accept))
+   ((memq this-command '(lspmux-async-next lspmux-async-prev
+                         lspmux-async-next-page lspmux-async-prev-page
+                         lspmux-async-accept lspmux-async-complete))
     nil)
    ((memq this-command '(self-insert-command
                          org-self-insert-command
                          evil-delete-backward-char
-                         evil-delete-backward-char-and-join
-                         lspmux-async-complete))
-    ;; 新响应回来前先收窄手里的列表，打字不必等 lspmux。
-    (when (and lspmux-async-menu-mode lspmux-async--items)
+                         evil-delete-backward-char-and-join))
+    ;; 菜单已经开着时先收窄，打字不必等 lspmux。没开着则只在 auto 时才去要。
+    (when lspmux-async-menu-mode
+      (lspmux-async--refresh-local)
       (lspmux-async--narrow (lspmux-async--prefix)))
-    (lspmux-async--schedule))
+    (when (or lspmux-async-auto lspmux-async-menu-mode)
+      (lspmux-async--schedule)))
    (lspmux-async-menu-mode
     (lspmux-async-hide))))
 
@@ -218,6 +380,14 @@
     (lspmux-async--narrow (lspmux-async--prefix))))
 
 (defun lspmux-async--insert (item start)
+  (if (plist-get item :lspmux-async-local)
+      (let ((beg (or (plist-get item :beg) start)))
+        (when (and beg (<= beg (point)))
+          (delete-region beg (point)))
+        (insert (or (plist-get item :insertText) (plist-get item :label) "")))
+    (lspmux-async--insert-lsp item start)))
+
+(defun lspmux-async--insert-lsp (item start)
   (let* ((fmt (plist-get item :insertTextFormat))
          (edit (plist-get item :textEdit))
          (text (or (and (listp edit) (plist-get edit :newText))
@@ -253,6 +423,24 @@
     (lspmux-async--popup)
     (lspmux-async--schedule-resolve)))
 
+(defun lspmux-async--page (delta)
+  (when lspmux-async--shown
+    (setq lspmux-async--index
+          (max 0 (min (1- (length lspmux-async--shown))
+                      (+ lspmux-async--index delta))))
+    (lspmux-async--popup)
+    (lspmux-async--schedule-resolve)))
+
+(defun lspmux-async-next-page ()
+  "向下翻一页候选。"
+  (interactive)
+  (lspmux-async--page lspmux-async--rows))
+
+(defun lspmux-async-prev-page ()
+  "向上翻一页候选。"
+  (interactive)
+  (lspmux-async--page (- lspmux-async--rows)))
+
 (defun lspmux-async-accept ()
   "插入当前补全。snippet 交给 yasnippet。"
   (interactive)
@@ -263,10 +451,8 @@
       (lspmux-async--insert item start))))
 
 (defun lspmux-async-complete ()
-  "向 lspmux 要一次补全，结果回来再弹菜单。"
+  "弹出补全菜单。有语言服务器就发通知，本地词马上显示。"
   (interactive)
-  (unless (lspmux-async--server)
-    (user-error "没有 LSP"))
   (lspmux-async--request t))
 
 (defun lspmux-async--schedule-resolve ()
@@ -363,6 +549,10 @@
             (define-key map (kbd "C-p") #'lspmux-async-prev)
             (define-key map (kbd "<down>") #'lspmux-async-next)
             (define-key map (kbd "<up>") #'lspmux-async-prev)
+            (define-key map (kbd "C-v") #'lspmux-async-next-page)
+            (define-key map (kbd "M-v") #'lspmux-async-prev-page)
+            (define-key map (kbd "<next>") #'lspmux-async-next-page)
+            (define-key map (kbd "<prior>") #'lspmux-async-prev-page)
             (define-key map (kbd "RET") #'lspmux-async-accept)
             (define-key map (kbd "TAB") #'lspmux-async-accept)
             (define-key map (kbd "C-g") #'lspmux-async-hide)
@@ -371,9 +561,12 @@
     (evil-normalize-keymaps)))
 
 (define-minor-mode lspmux-async-mode
-  "在 eglot 管的 buffer 里用 lspmux 通知做补全、悬停和跳转。
+  "补全菜单。有 eglot 时 LSP 候选走通知；本地词来自 `lspmux-async-local-capfs'。
 诊断仍走 eglot 收到的 publishDiagnostics，由 flymake 在空闲时画。"
-  :lighter " LSP"
+  :lighter ""
+  :keymap (let ((map (make-sparse-keymap)))
+            (define-key map (kbd "C-M-i") #'lspmux-async-complete)
+            map)
   (if lspmux-async-mode
       (add-hook 'post-command-hook #'lspmux-async--post-command nil t)
     (remove-hook 'post-command-hook #'lspmux-async--post-command t)
@@ -386,15 +579,21 @@
     (kbd "C-p") #'lspmux-async-prev
     (kbd "RET") #'lspmux-async-accept
     (kbd "TAB") #'lspmux-async-accept
+    (kbd "C-v") #'lspmux-async-next-page
+    (kbd "M-v") #'lspmux-async-prev-page
     (kbd "C-g") #'lspmux-async-hide)
   (evil-define-minor-mode-key 'normal 'lspmux-async-mode
     (kbd "gd") #'lspmux-async-definition
     (kbd "M-.") #'lspmux-async-definition
-    (kbd "gh") #'lspmux-async-hover))
+    (kbd "gh") #'lspmux-async-hover)
+  (evil-define-minor-mode-key 'insert 'lspmux-async-mode
+    (kbd "C-M-i") #'lspmux-async-complete))
 
 ;; 文档走 iys-notify 时，翻候选不要把通知关掉。没有这个包则只 message。
 (with-eval-after-load 'iys-notify
-  (dolist (cmd '(lspmux-async-next lspmux-async-prev lspmux-async-hover))
+  (dolist (cmd '(lspmux-async-next lspmux-async-prev
+                 lspmux-async-next-page lspmux-async-prev-page
+                 lspmux-async-hover))
     (add-to-list 'iys-notify-persist-commands cmd)))
 
 (defun lspmux-async--deliver (server kind tick fn)
