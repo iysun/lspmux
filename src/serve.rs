@@ -10,8 +10,8 @@ use tokio::sync::mpsc;
 use crate::config::Config;
 use crate::document::Document;
 use crate::merge::{
-    PayloadItem, empty_result, merge_responses, prefix_progress_token, split_progress_token,
-    sync_kind,
+    PayloadItem, empty_result, flatten_snippets, merge_responses, prefix_progress_token,
+    split_progress_token, sync_kind,
 };
 use crate::route::{Route, cap_enabled, is_doc_sync, route_request};
 use crate::rpc::{RequestId, Rpc};
@@ -48,6 +48,10 @@ struct Session {
     up_tx: mpsc::UnboundedSender<UpstreamEvent>,
     upstreams: HashMap<String, Upstream>,
     ready: bool,
+    /// 编辑器自己的 initialize 有没有声明 snippetSupport。
+    /// 转给上游时一律声明 true（vscode-html 否则不提供补全）；
+    /// 编辑器没声明时，回包前把 snippet 收成纯文本。
+    editor_snippets: bool,
     pending_init: HashSet<String>,
     init_params: Value,
     queued: VecDeque<Rpc>,
@@ -113,6 +117,7 @@ where
         up_tx,
         upstreams: HashMap::new(),
         ready: false,
+        editor_snippets: false,
         pending_init: HashSet::new(),
         init_params: json!({}),
         queued: VecDeque::new(),
@@ -418,6 +423,10 @@ impl Session {
         if let Some(root) = workspace_root(&params) {
             self.config.overlay_workspace(&root);
         }
+        self.editor_snippets = params
+            .pointer("/capabilities/textDocument/completion/completionItem/snippetSupport")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         self.init_params = prepare_init_params(&params);
         self.ready = true;
         self.to_editor
@@ -509,9 +518,7 @@ impl Session {
             inf.remaining.remove(name);
             if inf.remaining.is_empty() {
                 let inf = self.inflight.remove(&id).expect("inflight");
-                self.to_editor
-                    .send(merge_responses(&method, &inf.parts).into_rpc(id))
-                    .ok();
+                self.reply_merged(id, &inf.method, &inf.parts);
             }
             return;
         }
@@ -564,9 +571,7 @@ impl Session {
             return;
         };
         tracing::debug!(%id, method = %inf.method, "aggregation timeout");
-        self.to_editor
-            .send(merge_responses(&inf.method, &inf.parts).into_rpc(id))
-            .ok();
+        self.reply_merged(id, &inf.method, &inf.parts);
     }
 
     fn on_upstream_closed(&mut self, name: &str) {
@@ -590,9 +595,7 @@ impl Session {
                 inf.remaining.remove(name);
                 if inf.remaining.is_empty() {
                     let inf = self.inflight.remove(&id).expect("inflight");
-                    self.to_editor
-                        .send(merge_responses(&inf.method, &inf.parts).into_rpc(id))
-                        .ok();
+                    self.reply_merged(id, &inf.method, &inf.parts);
                 }
             }
         }
@@ -710,10 +713,35 @@ impl Session {
     fn kill_all(&mut self) {
         self.upstreams.clear();
     }
+
+    fn reply_merged(&self, id: RequestId, method: &str, parts: &[PayloadItem]) {
+        let mut merged = merge_responses(method, parts);
+        if !self.editor_snippets
+            && matches!(
+                method,
+                "textDocument/completion" | "completionItem/resolve"
+            )
+        {
+            flatten_snippets(&mut merged.payload);
+        }
+        self.to_editor.send(merged.into_rpc(id)).ok();
+    }
 }
 
 fn prepare_init_params(params: &Value) -> Value {
     let mut p = params.clone();
+    {
+        // vscode-html 只有看到 snippetSupport 才声明 completionProvider。
+        // 编辑器没声明时，回包在 reply_merged 里收成纯文本。
+        let item = p
+            .setdefault_object("capabilities")
+            .setdefault_object("textDocument")
+            .setdefault_object("completion")
+            .setdefault_object("completionItem");
+        if let Some(obj) = item.as_object_mut() {
+            obj.insert("snippetSupport".into(), json!(true));
+        }
+    }
     {
         let general = p
             .setdefault_object("capabilities")

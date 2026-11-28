@@ -194,6 +194,98 @@ async fn completion_then_resolve_returns_to_origin() {
     assert_eq!(resolved.result().unwrap()["documentation"], "html");
 }
 
+fn snippet_html() -> Config {
+    let fake = fake();
+    Config {
+        language: vec![Language {
+            id: "html".into(),
+            servers: vec!["html".into()],
+        }],
+        server: vec![ServerSpec {
+            name: "html".into(),
+            argv: vec![
+                fake,
+                "--name".into(),
+                "html".into(),
+                "--snippet".into(),
+                "div>$1</div>".into(),
+            ],
+        }],
+        ..Default::default()
+    }
+}
+
+async fn handshake_caps(client: &mut Client, capabilities: Value) {
+    client
+        .send(&Rpc::request(
+            RequestId::Number(1),
+            "initialize",
+            json!({
+                "capabilities": capabilities,
+                "processId": null,
+                "rootUri": null
+            }),
+        ))
+        .await;
+    client
+        .recv_until(|m| m.is_response() && m.id() == Some(RequestId::Number(1)))
+        .await;
+    client.send(&Rpc::notify("initialized", json!({}))).await;
+    client
+        .send(&Rpc::notify(
+            "textDocument/didOpen",
+            json!({
+                "textDocument": {
+                    "uri": "file:///t.html",
+                    "languageId": "html",
+                    "version": 1,
+                    "text": "<"
+                }
+            }),
+        ))
+        .await;
+}
+
+async fn one_completion(client: &mut Client) -> Value {
+    client
+        .send(&Rpc::request(
+            RequestId::Number(3),
+            "textDocument/completion",
+            json!({
+                "textDocument": { "uri": "file:///t.html" },
+                "position": { "line": 0, "character": 1 }
+            }),
+        ))
+        .await;
+    let resp = client
+        .recv_until(|m| m.is_response() && m.id() == Some(RequestId::Number(3)))
+        .await;
+    resp.result().unwrap()["items"][0].clone()
+}
+
+#[tokio::test]
+async fn snippets_are_flattened_when_editor_lacks_support() {
+    let mut c = start(snippet_html()).await;
+    handshake_caps(&mut c, json!({})).await;
+    let item = one_completion(&mut c).await;
+    assert_eq!(item["insertText"], "div></div>");
+    assert_eq!(item["textEdit"]["newText"], "div></div>");
+    assert_eq!(item["insertTextFormat"], 1);
+}
+
+#[tokio::test]
+async fn snippets_pass_through_when_editor_supports_them() {
+    let mut c = start(snippet_html()).await;
+    handshake_caps(
+        &mut c,
+        json!({"textDocument": {"completion": {"completionItem": {"snippetSupport": true}}}}),
+    )
+    .await;
+    let item = one_completion(&mut c).await;
+    assert_eq!(item["insertText"], "div>$1</div>");
+    assert_eq!(item["insertTextFormat"], 2);
+}
+
 #[tokio::test]
 async fn formatting_goes_to_first_supporting() {
     let mut c = start(html_pair()).await;

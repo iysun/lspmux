@@ -17,6 +17,9 @@ struct Args {
     diag: Option<String>,
     #[arg(long)]
     label: Option<String>,
+    /// 补全项用 snippet（insertTextFormat = 2）。用来测 mux 对无 snippet 编辑器的收口。
+    #[arg(long)]
+    snippet: Option<String>,
     #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
     completion: bool,
     #[arg(long)]
@@ -66,16 +69,28 @@ async fn main() {
                         }]),
                     )
                 }
-                "textDocument/completion" if args.completion => Rpc::response_ok(
-                    id,
-                    json!({
-                        "isIncomplete": false,
-                        "items": [{
-                            "label": args.label.clone().unwrap_or_else(|| args.name.clone()),
-                            "data": { "from": args.name }
-                        }]
-                    }),
-                ),
+                "textDocument/completion" if args.completion => {
+                    let label = args.label.clone().unwrap_or_else(|| args.name.clone());
+                    let mut item = json!({
+                        "label": label,
+                        "data": { "from": args.name }
+                    });
+                    if let Some(snippet) = &args.snippet {
+                        item["insertTextFormat"] = json!(2);
+                        item["insertText"] = json!(snippet);
+                        item["textEdit"] = json!({
+                            "range": {
+                                "start": { "line": 0, "character": 0 },
+                                "end": { "line": 0, "character": 0 }
+                            },
+                            "newText": snippet
+                        });
+                    }
+                    Rpc::response_ok(
+                        id,
+                        json!({ "isIncomplete": false, "items": [item] }),
+                    )
+                }
                 "completionItem/resolve" => {
                     let mut item = params;
                     item["documentation"] = json!(args.name);

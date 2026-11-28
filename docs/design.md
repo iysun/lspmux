@@ -101,6 +101,8 @@ T1 的 `servers` 是上面 `[[server]]` 的 `name`，argv 直接拉起。T4 起�
 
 对编辑器的能力是合成的（含 completion triggerCharacters）；上游真实能力只用于内部路由。动态注册补未知能力仍未做。
 
+转给上游的 `initialize` 固定带上 `completionItem.snippetSupport`。vscode-html 没有这项就不声明 `completionProvider`，补全请求会被按能力滤掉。编辑器自己的 initialize 没声明 snippet 支持时，回给它的补全项（含 `completionItem/resolve`）把 `insertTextFormat: 2` 收成纯文本：`$n` / `${n}` 去掉，`${n:default}` 留下 default，`${n|a,b|}` 取第一项，然后把 format 改成 `1`。编辑器声明了支持则原样转发。
+
 ## 多个上游怎么发
 
 同一个 `languageId` 挂了多个上游时：

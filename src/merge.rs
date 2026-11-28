@@ -275,6 +275,121 @@ fn markup_to_string(contents: &Value) -> String {
     }
 }
 
+/// 编辑器没声明 snippetSupport 时，把补全里的 snippet 收成纯文本。
+/// 接受 CompletionList、CompletionItem 数组，或单个 CompletionItem（resolve）。
+pub fn flatten_snippets(payload: &mut Value) {
+    if payload.get("items").is_some() {
+        if let Some(items) = payload.get_mut("items").and_then(Value::as_array_mut) {
+            for item in items {
+                flatten_completion_item(item);
+            }
+        }
+        return;
+    }
+    if let Some(items) = payload.as_array_mut() {
+        for item in items {
+            flatten_completion_item(item);
+        }
+        return;
+    }
+    flatten_completion_item(payload);
+}
+
+fn flatten_completion_item(item: &mut Value) {
+    if item.get("insertTextFormat").and_then(Value::as_i64) != Some(2) {
+        return;
+    }
+    rewrite_snippet_string(item.get_mut("insertText"));
+    rewrite_snippet_string(item.pointer_mut("/textEdit/newText"));
+    item["insertTextFormat"] = json!(1);
+}
+
+fn rewrite_snippet_string(slot: Option<&mut Value>) {
+    let Some(Value::String(text)) = slot else {
+        return;
+    };
+    let stripped = strip_snippet(&text.clone());
+    *text = stripped;
+}
+
+/// LSP snippet（TextMate）收成插入后的纯文本。
+/// `$n` / `${n}` 去掉，`${n:default}` 留下 default，`${n|a,b|}` 取第一项。
+pub fn strip_snippet(input: &str) -> String {
+    let chars: Vec<char> = input.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '\\' && i + 1 < chars.len() {
+            let next = chars[i + 1];
+            if next == '\\' || next == '$' || next == '}' {
+                out.push(next);
+                i += 2;
+                continue;
+            }
+        }
+        if chars[i] == '$' {
+            if i + 1 < chars.len() && chars[i + 1].is_ascii_digit() {
+                i += 2;
+                while i < chars.len() && chars[i].is_ascii_digit() {
+                    i += 1;
+                }
+                continue;
+            }
+            if i + 1 < chars.len() && chars[i + 1] == '{' {
+                if let Some(end) = matching_brace(&chars, i + 1) {
+                    let inner: String = chars[i + 2..end].iter().collect();
+                    out.push_str(&placeholder_text(&inner));
+                    i = end + 1;
+                    continue;
+                }
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+fn matching_brace(chars: &[char], open: usize) -> Option<usize> {
+    let mut depth = 0;
+    let mut i = open;
+    while i < chars.len() {
+        if chars[i] == '\\' && i + 1 < chars.len() {
+            i += 2;
+            continue;
+        }
+        if chars[i] == '{' {
+            depth += 1;
+        } else if chars[i] == '}' {
+            depth -= 1;
+            if depth == 0 {
+                return Some(i);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn placeholder_text(inner: &str) -> String {
+    let rest = inner.trim_start_matches(|c: char| c.is_ascii_digit());
+    let had_tabstop = rest.len() != inner.len();
+    if !had_tabstop {
+        if let Some((_, default)) = inner.split_once(':') {
+            return strip_snippet(default);
+        }
+        return String::new();
+    }
+    match rest.chars().next() {
+        Some(':') => strip_snippet(&rest[1..]),
+        Some('|') => {
+            let body = rest[1..].strip_suffix('|').unwrap_or(&rest[1..]);
+            body.split(',').next().unwrap_or("").to_string()
+        }
+        _ => String::new(),
+    }
+}
+
 fn merge_completions(items: &[&PayloadItem]) -> Value {
     let mut all = Vec::new();
     let mut incomplete = false;
@@ -380,6 +495,42 @@ mod tests {
             ],
         );
         assert_eq!(merged.payload.as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn strip_snippet_tabstops() {
+        assert_eq!(strip_snippet("div>$1</div>"), "div></div>");
+        assert_eq!(strip_snippet("${1:Title}"), "Title");
+        assert_eq!(strip_snippet("a${1:${2:x}}b"), "axb");
+        assert_eq!(strip_snippet("${1|one,two|}"), "one");
+        assert_eq!(strip_snippet("cost \\$5"), "cost $5");
+        assert_eq!(strip_snippet("plain"), "plain");
+    }
+
+    #[test]
+    fn flatten_snippet_items_and_resolve() {
+        let mut list = json!({
+            "isIncomplete": false,
+            "items": [{
+                "label": "div",
+                "insertTextFormat": 2,
+                "insertText": "div>$0</div>",
+                "textEdit": { "newText": "${1:div}" }
+            }, {
+                "label": "span",
+                "insertText": "span"
+            }]
+        });
+        flatten_snippets(&mut list);
+        assert_eq!(list["items"][0]["insertText"], "div></div>");
+        assert_eq!(list["items"][0]["textEdit"]["newText"], "div");
+        assert_eq!(list["items"][0]["insertTextFormat"], 1);
+        assert_eq!(list["items"][1]["insertText"], "span");
+
+        let mut item = json!({"label": "a", "insertTextFormat": 2, "insertText": "a$1"});
+        flatten_snippets(&mut item);
+        assert_eq!(item["insertText"], "a");
+        assert_eq!(item["insertTextFormat"], 1);
     }
 
     #[test]

@@ -13,7 +13,7 @@
 | REQ-HTML | MUST | T1 | 默认配置把 `html` 接到 vscode-html、vscode-css、typescript 三条 argv。 |
 | REQ-PATH-ARGV | MUST | T1 | T1 不安装语言服务器。配置里的 argv 按 PATH / 绝对路径拉起。拉起失败则跳过该上游，其余继续。 |
 | REQ-CONFIG | MUST | T1 | 用户 TOML（XDG/`%AppData%`）为主体；工作区根 `lspmux.toml` 按 `languageId` 覆盖 server 列表。无配置文件时用内置语言表（C/Python/JS/HTML/CSS/Go/Rust）。 |
-| REQ-COMPLETION | MUST | T1 | 转发 `textDocument/completion` 与 `completionItem/resolve`。resolve 必须回到产生该 item 的上游。相对设计初稿「第一版不做补全」的偏离：否则换不掉 rass。 |
+| REQ-COMPLETION | MUST | T1 | 转发 `textDocument/completion` 与 `completionItem/resolve`。resolve 必须回到产生该 item 的上游。转给上游的 initialize 固定声明 `snippetSupport`（vscode-html 否则不公布 completionProvider）。编辑器自己没声明时，把 snippet 收成纯文本再回给编辑器。 |
 | REQ-MERGE | MUST | T1 | 多上游结果按设计表合并：定义类去重、补全/codeAction 拼接、formatting/rename 只走第一个、诊断原样转发并带上上游名。 |
 | REQ-SYNC | MUST | T1 | 对编辑器声明增量同步，自留文档文本。各上游按其 `textDocumentSync` 收 Full 或 Incremental。 |
 | REQ-CANCEL | MUST | T1 | `$/cancelRequest` 只发给已经收到原请求的上游。 |
