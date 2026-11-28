@@ -65,7 +65,7 @@ docs/                    # 需求与设计
 ## 硬约束
 
 - **不要往 stdout 打日志**。破坏 LSP 帧 = eglot 挂死。
-- 第一版 **不实现** `install`、`tags`、ctags 索引。配置里的 server 名对应 `argv`，用 PATH 或绝对路径拉起。T3 的 tags 是和上游并列的源（每语言可只开一路或两路都开），不是语义空了才顶上。
+- 第一版 **不实现** `install`、`tags`、ctags 索引。配置里的 server 名对应 `argv`，用 PATH 或绝对路径拉起。T3 的目标是 **替换 citre**：tags 与上游并列（每语言可只开一路或两路都开），跳转和补全都走 mux，不是语义空了才顶上，也不再留 citre 当第二套 xref/capf。
 - 替换 rass 就必须转发 **completion**（含 `completionItem/resolve` 回原上游）。这是相对初稿「第一版不做补全」的明确偏离，见需求 REQ-COMPLETION。
 - 合并规则改之前先改 `docs/design.md` 对应表，再改 `merge.rs` / `route.rs`，并补测试。
 - 接 eglot 只动 `user-lisp/init-lsp.el` 的 `eglot-server-programs`（全部 mode 指向 `lspmux`）。

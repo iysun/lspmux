@@ -31,11 +31,11 @@
 
 | ID | 级别 | 陈述 |
 |----|------|------|
-| REQ-TAGS | MUST | tags 与上游并列，按 `[[language]]` 独立开关（`servers` 空 = 不拉 LSP；`tags = false` = 不查索引；`[ctags].enable` 是总闸）。两个都开时 definition / hover / documentSymbol / workspace/symbol 合并去重，不是上游空了才用 tags。补全、诊断、references 仍不走 tags。 |
+| REQ-TAGS | MUST | 替换 Emacs 的 citre。tags 与上游并列，按 `[[language]]` 独立开关（`servers` 空 = 不拉 LSP；`tags = false` = 不查索引；`[ctags].enable` 是总闸）。两个都开时 definition / hover / documentSymbol / workspace/symbol / completion 合并去重。诊断、references 不走 tags。`lspmux tags` 生成索引。查询不调用 `readtags`。 |
 | REQ-INSTALL | MUST | `lspmux install` 把注册表里的包装进自有目录，转发用绝对路径 argv。 |
 
 ## 非目标（现在）
 
-- peek 界面、自定义 LSP 方法、补全与 tags 并集
+- peek 窗口（数据用 definition 的 `Location[]`，界面留在编辑器）、自定义 LSP 方法
 - 安装 Node / ctags / 注册表以外的 server
 - 把本仓库变成 mason 那种上百个包的市场

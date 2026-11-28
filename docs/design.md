@@ -19,7 +19,7 @@ flowchart LR
 Emacs 的 eglot 一个 buffer 只能连一个 server。现在的配置因此拆成三截：
 
 - HTML 用 rass 把 vscode-html、vscode-css、typescript-language-server 收成一个进程。
-- C/C++、Python、JS/TS 各挂各的 server。没有覆盖到的跳转靠 citre 查 tags。eglot 启动后会把头插 `eglot-xref-backend`，tags 回退还得在 hook 里抢回优先级。
+- C/C++、Python、JS/TS 各挂各的 server。没有覆盖到的跳转/补全靠 citre 查 tags。eglot 会把头插 `eglot-xref-backend`，tags 还得在 hook 里抢回优先级。T3 把这一截收进 mux，卸掉 citre。
 - server 二进制来自 scoop、pip、npm。rass 用 `CreateProcess` 拉子进程，解析不了 npm 的 `.cmd` 壳，HTML 预设才套了 `cmd /c`。
 
 lspmux 把这三截收进同一个程序：转发、tags 源、安装。T1 只做转发。Neovim 的 mason 只对应第三截；这里的安装是子命令，下载进自有目录，转发时用登记好的 argv，不靠 `PATH`。
@@ -35,8 +35,7 @@ lspmux 接管：
 编辑器继续做：
 
 - 选择哪个 buffer 连接 lspmux（eglot 的 `eglot-server-programs`）。
-- peek。协议里的 definition 返回位置列表，窗口不是 server 的事。
-- 本地 tags 补全可以仍走 citre。T1 转发上游补全；不把 tags 并进补全。
+- peek 窗口。协议里的 definition 返回位置列表；T3 之后用这份列表画，不再用 `citre-peek`。
 
 Universal Ctags 是本机依赖。`lspmux tags` 调用 `PATH` 上的 `ctags` 来生成或更新索引。install 子命令不负责装 ctags。
 
@@ -138,7 +137,7 @@ T3。tags 是和上游并列的源，不是补位。某 `languageId` 是否查�
 | documentSymbol | 上游（有层级优先） | 扁平 `SymbolInformation` | 上游非空则保留其形状，再接索引里合并键没见过的项 |
 | workspace/symbol | 上游拼接 | 索引里对得上查询串的项 | 先上游（`symbol_timeout` 内），再接索引里没见过的项 |
 | references、formatting、rename、codeAction、诊断 | 上游；没有上游就空 | 空 | 只有上游 |
-| completion | 上游（T1 已做） | 空 | 不并 tags |
+| completion | 上游（T1 已做） | 索引（kind / signature 做 `detail`） | 上游与 tags 拼接，tags 项 `label` 去重后接在后面 |
 
 两个都开时 definition 会同时出现语义位置和同名 tags 命中，ctags 没有类型作用域。这是开关语义的代价，由编辑器列出 `Location[]`（peek 的数据）。不要改回「上游非空就丢掉 tags」。
 
@@ -162,7 +161,7 @@ T4。注册表随程序走。第一版包名：`clangd`、`pyright`、`typescrip
 
 不做：tags、install、peek 界面、自定义 LSP 方法。
 
-T3 做完后，跳转不必再靠 citre 抢 `eglot-xref-backend`：eglot 只连 lspmux，mux 按语言把 LSP 和/或 tags 并进同一条 definition。补全仍不并 tags，citre 的补全源可以留着。
+T3 的完成标准是 **换掉 citre**。eglot 只连 lspmux；跳转、hover、符号、补全、生成/更新 `tags` 都不再经过 citre。Emacs 侧卸掉 `citre` 包、`init-navigation`、xref 抢优先级、以及 `citre-completion-at-point`。`SPC c` / `SPC u` 改调 `lspmux tags`。`SPC p` 改成基于 eglot 位置列表的 peek（窗口仍在编辑器）。本机不再需要 `readtags`（mux 自己读 tags 文件）；`ctags` 仍给 `lspmux tags` 用。
 
 ## 实现之后怎么接 Emacs
 

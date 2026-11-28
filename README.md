@@ -1,6 +1,6 @@
 # lspmux
 
-给只能挂一个语言服务器的编辑器用的 stdio 进程。它转发真正的语言服务器；后续会把 Universal Ctags 索引做成并列的源（可与 LSP 同开，也可只开一路），并把 server 装到自己的目录里。
+给只能挂一个语言服务器的编辑器用的 stdio 进程。它转发真正的语言服务器；后续会把 Universal Ctags 索引做成并列的源（可与 LSP 同开，也可只开一路），用来换掉 Emacs 的 citre，并把 server 装到自己的目录里。
 
 实现语言：**Rust**。当前里程碑是 LSP 聚合，用来换掉 Emacs 里的 rass HTML 预设。规格见 [docs/design.md](docs/design.md)，需求见 [docs/requirements.md](docs/requirements.md)，任务见 [TASKS.md](TASKS.md)。给 agent 的入口是 [AGENTS.md](AGENTS.md)。
 
