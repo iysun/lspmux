@@ -114,7 +114,7 @@ T1 的 `servers` 是上面 `[[server]]` 的 `name`，argv 直接拉起。T4 起�
 | documentSymbol | 全部。任一上游返回非空就用上游的（有层级优先）；都空再用 tags（T3） |
 | codeAction、completion | 全部，列表接在一起 |
 | completionItem/resolve、codeAction/resolve | 只发给产生该 item 的上游（item.`data` 里带 lspmux 标记） |
-| formatting、rangeFormatting、rename | 只发给 `servers` 里第一个声明了该能力的。HTML 因此把 `vscode-html` 放在第一位 |
+| formatting、rangeFormatting、rename | 只发给 `servers` 里第一个声明了该能力的。HTML 因此把 `vscode-html` 放在第一位。vscode-html / vscode-css 的 `initialization.provideFormatter` 必须为 true，否则它们不声明格式化，请求会落到 typescript，而 typescript 打不开 HTML 文档 |
 | workspace/symbol | T1：全部上游拼接。T3：tags 索引加上游 |
 | 其它请求 | 第一个上游 |
 

@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
+use serde_json::Value;
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct Config {
@@ -25,6 +26,10 @@ pub struct Language {
 pub struct ServerSpec {
     pub name: String,
     pub argv: Vec<String>,
+    /// 合并进该上游 initialize 的 initializationOptions。
+    /// vscode-html / vscode-css 只有 `provideFormatter = true` 才声明格式化。
+    #[serde(default)]
+    pub initialization: Value,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -181,6 +186,10 @@ mod tests {
             .map(|s| s.name.as_str())
             .collect();
         assert_eq!(names, ["vscode-html", "vscode-css", "typescript"]);
+        assert_eq!(
+            cfg.server("vscode-html").unwrap().initialization["provideFormatter"],
+            Value::Bool(true)
+        );
     }
 
     #[test]

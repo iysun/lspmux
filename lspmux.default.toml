@@ -63,10 +63,14 @@ argv = ["typescript-language-server", "--stdio"]
 [[server]]
 name = "vscode-html"
 argv = ["vscode-html-language-server", "--stdio"]
+# 不设的话它不声明 documentFormattingProvider，格式化会落到 typescript，
+# 而 typescript 没打开 HTML 文档，直接报 “document should be opened for formatting”。
+initialization = { provideFormatter = true }
 
 [[server]]
 name = "vscode-css"
 argv = ["vscode-css-language-server", "--stdio"]
+initialization = { provideFormatter = true }
 
 [[server]]
 name = "gopls"

@@ -374,14 +374,14 @@ impl Session {
     }
 
     fn start_language(&mut self, language_id: &str) {
-        let specs: Vec<(String, Vec<String>)> = self
+        let specs: Vec<(String, Vec<String>, Value)> = self
             .config
             .servers_for(language_id)
             .into_iter()
-            .map(|s| (s.name.clone(), s.argv.clone()))
+            .map(|s| (s.name.clone(), s.argv.clone(), s.initialization.clone()))
             .collect();
         let mut spawned = false;
-        for (name, argv) in specs {
+        for (name, argv, initialization) in specs {
             if self.upstreams.contains_key(&name) || self.pending_init.contains(&name) {
                 continue;
             }
@@ -392,7 +392,7 @@ impl Session {
                         Rpc::request(
                             RequestId::String("lspmux-init".into()),
                             "initialize",
-                            self.init_params.clone(),
+                            self.init_params_for(&initialization),
                         ),
                     );
                     self.pending_init.insert(name.clone());
@@ -712,6 +712,23 @@ impl Session {
 
     fn kill_all(&mut self) {
         self.upstreams.clear();
+    }
+
+    fn init_params_for(&self, initialization: &Value) -> Value {
+        let mut params = self.init_params.clone();
+        let Some(extra) = initialization.as_object() else {
+            return params;
+        };
+        if extra.is_empty() {
+            return params;
+        }
+        let opts = params.setdefault_object("initializationOptions");
+        if let Some(obj) = opts.as_object_mut() {
+            for (key, value) in extra {
+                obj.insert(key.clone(), value.clone());
+            }
+        }
+        params
     }
 
     fn reply_merged(&self, id: RequestId, method: &str, parts: &[PayloadItem]) {

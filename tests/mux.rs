@@ -30,6 +30,7 @@ fn html_pair() -> Config {
                     "--definition-uri".into(),
                     "file:///from/html".into(),
                 ],
+                initialization: Value::Null,
             },
             ServerSpec {
                 name: "css".into(),
@@ -42,6 +43,7 @@ fn html_pair() -> Config {
                     "--definition-uri".into(),
                     "file:///from/css".into(),
                 ],
+                initialization: Value::Null,
             },
         ],
         ..Default::default()
@@ -210,6 +212,7 @@ fn snippet_html() -> Config {
                 "--snippet".into(),
                 "div>$1</div>".into(),
             ],
+            initialization: Value::Null,
         }],
         ..Default::default()
     }
