@@ -1,6 +1,7 @@
 pub mod config;
 pub mod document;
 pub mod embed;
+pub mod format;
 pub mod merge;
 pub mod route;
 pub mod rpc;

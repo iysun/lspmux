@@ -18,11 +18,16 @@ pub struct Config {
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct Language {
     pub id: String,
+    /// `None` = 省略（overlay 时不改）；`Some([])` = 不拉 LSP。
     #[serde(default)]
-    pub servers: Vec<String>,
+    pub servers: Option<Vec<String>>,
     /// `None` = 省略，视同 `true`（与 `[ctags].enable` 总闸相与）。
     #[serde(default)]
     pub tags: Option<bool>,
+    /// PATH argv：stdin = 文档全文，stdout = 格式化结果。
+    /// `None` = 省略（overlay 时不改）；`Some([])` = 关掉。
+    #[serde(default)]
+    pub format: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -111,9 +116,14 @@ impl Config {
     pub fn overlay(&mut self, other: Config) {
         for lang in other.language {
             if let Some(existing) = self.language.iter_mut().find(|l| l.id == lang.id) {
-                existing.servers = lang.servers;
+                if lang.servers.is_some() {
+                    existing.servers = lang.servers;
+                }
                 if lang.tags.is_some() {
                     existing.tags = lang.tags;
+                }
+                if lang.format.is_some() {
+                    existing.format = lang.format;
                 }
             } else {
                 self.language.push(lang);
@@ -144,7 +154,7 @@ impl Config {
         let mut seen = HashMap::new();
         let mut out = Vec::new();
         for lang in &self.language {
-            for name in &lang.servers {
+            for name in lang.servers.iter().flatten() {
                 if seen.insert(name.as_str(), ()).is_none() {
                     if let Some(spec) = self.server(name) {
                         out.push(spec);
@@ -161,8 +171,19 @@ impl Config {
         };
         lang.servers
             .iter()
+            .flatten()
             .filter_map(|name| self.server(name))
             .collect()
+    }
+
+    pub fn format_argv(&self, language_id: &str) -> Option<&[String]> {
+        let argv = self
+            .language
+            .iter()
+            .find(|l| l.id == language_id)?
+            .format
+            .as_deref()?;
+        if argv.is_empty() { None } else { Some(argv) }
     }
 
     pub fn tags_enabled_for(&self, language_id: &str) -> bool {
@@ -179,7 +200,7 @@ impl Config {
     pub fn language_ids_for_server(&self, name: &str) -> Vec<&str> {
         self.language
             .iter()
-            .filter(|l| l.servers.iter().any(|s| s == name))
+            .filter(|l| l.servers.iter().flatten().any(|s| s == name))
             .map(|l| l.id.as_str())
             .collect()
     }
@@ -225,6 +246,15 @@ mod tests {
         assert_eq!(cfg.servers_for("python")[0].name, "pyright");
         assert_eq!(cfg.servers_for("go")[0].name, "gopls");
         assert_eq!(cfg.servers_for("rust")[0].name, "rust-analyzer");
+        assert_eq!(
+            cfg.format_argv("shellscript").map(<[String]>::to_vec),
+            Some(vec!["shfmt".into()])
+        );
+        assert_eq!(
+            cfg.format_argv("sh").map(<[String]>::to_vec),
+            Some(vec!["shfmt".into()])
+        );
+        assert!(cfg.servers_for("shellscript").is_empty());
     }
 
     #[test]
@@ -299,5 +329,50 @@ mod tests {
         )
         .unwrap();
         assert!(!cfg.tags_enabled_for("c"));
+    }
+
+    #[test]
+    fn format_overlay_empty_disables() {
+        let mut cfg = Config::builtin();
+        cfg.overlay(
+            Config::from_toml_str(
+                r#"
+                [[language]]
+                id = "shellscript"
+                servers = []
+                format = []
+                "#,
+            )
+            .unwrap(),
+        );
+        assert_eq!(cfg.format_argv("shellscript"), None);
+        assert_eq!(
+            cfg.format_argv("sh").map(<[String]>::to_vec),
+            Some(vec!["shfmt".into()])
+        );
+    }
+
+    #[test]
+    fn format_overlay_keeps_servers() {
+        let mut cfg = Config::builtin();
+        cfg.overlay(
+            Config::from_toml_str(
+                r#"
+                [[language]]
+                id = "javascript"
+                format = ["prettier", "--stdin-filepath", "$FILE"]
+                "#,
+            )
+            .unwrap(),
+        );
+        assert_eq!(cfg.servers_for("javascript")[0].name, "typescript");
+        assert_eq!(
+            cfg.format_argv("javascript").map(<[String]>::to_vec),
+            Some(vec![
+                "prettier".into(),
+                "--stdin-filepath".into(),
+                "$FILE".into()
+            ])
+        );
     }
 }

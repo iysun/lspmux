@@ -48,6 +48,17 @@ servers = ["gopls"]
 id = "rust"
 servers = ["rust-analyzer"]
 
+# eglot sh-mode 默认 languageId 是 "sh"；显式 :language-id "shellscript" 时走这一条。
+[[language]]
+id = "shellscript"
+servers = []
+format = ["shfmt"]
+
+[[language]]
+id = "sh"
+servers = []
+format = ["shfmt"]
+
 [[server]]
 name = "clangd"
 argv = ["clangd"]

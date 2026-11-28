@@ -47,6 +47,13 @@
 - [x] Emacs 卸 citre；跳转用 `gd` / `M-.`
 - [x] `cargo test` 通过（含 tags-only 假工作区）
 
+### T3b — 非 LSP 格式化进 mux（argv formatter）
+
+- [x] `[[language]].format`：stdin 全文 / stdout 替换；配了就盖过上游 formatting
+- [x] 内置 `shellscript` / `sh` → `shfmt`
+- [x] 假 formatter 集成测试；LSP 格式化仍优先
+- [x] Emacs：`sh-mode` 挂 eglot → lspmux；卸 apheleia；`SPC f` 只走 `eglot-format`
+
 ### T4 — `lspmux install`
 
 注册表 + 自有目录 + 绝对路径 argv。Windows 上 npm 包走 `node` + `cli.js`，不要 `cmd /c`。

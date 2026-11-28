@@ -36,6 +36,8 @@ argv = ["typescript-language-server", "--stdio"]
 
 `html` 会把 `<script>` 切成 JavaScript 发给 typescript，`<style>` 切成 CSS 发给 vscode-css。区域外换成空格、换行保留，行列号与原文一致。vscode-html 仍看整份 HTML。
 
+`format` 是 stdin/stdout 的 PATH argv。配了就盖过该语言上游自带的格式化（typescript 做跳转，prettier 做 `SPC f`）。未配才走 LSP。内置只有 `shellscript` / `sh` → `shfmt`。
+
 stdout 只有 LSP 消息。日志：`LSPMUX_LOG=debug` 或 `lspmux serve -v`。
 
 许可证还没定。

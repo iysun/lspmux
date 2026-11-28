@@ -92,9 +92,8 @@ impl Index {
 
     /// 编辑器显式请求：给这个文件所在 content root 建索引。
     pub fn index_now(&mut self, path: &Path) -> anyhow::Result<PathBuf> {
-        let root = content_root(path, &self.workspace).ok_or_else(|| {
-            anyhow::anyhow!("file is outside the workspace")
-        })?;
+        let root = content_root(path, &self.workspace)
+            .ok_or_else(|| anyhow::anyhow!("file is outside the workspace"))?;
         self.indexed_roots.remove(&root);
         self.ensure_root(&root);
         Ok(root)
@@ -108,7 +107,10 @@ impl Index {
         if !self.indexed_roots.contains(&root) {
             return;
         }
-        match run_ctags_files(canon.parent().unwrap_or(&canon), std::slice::from_ref(&canon)) {
+        match run_ctags_files(
+            canon.parent().unwrap_or(&canon),
+            std::slice::from_ref(&canon),
+        ) {
             Ok(entries) => self.replace_file(&canon, entries),
             Err(err) => tracing::warn!(%err, path = %canon.display(), "ctags file"),
         }
@@ -163,7 +165,9 @@ impl Index {
                 continue;
             }
             if let Ok(meta) = fs::metadata(path) {
-                cache.mtimes.insert(path.to_string_lossy().into_owned(), file_mtime(&meta));
+                cache
+                    .mtimes
+                    .insert(path.to_string_lossy().into_owned(), file_mtime(&meta));
             }
             cache.entries.extend(entries.iter().cloned());
         }
@@ -201,11 +205,7 @@ impl Index {
     }
 
     pub fn definition(&self, name: &str) -> Value {
-        let locs: Vec<Value> = self
-            .lookup(name)
-            .iter()
-            .map(|e| e.location())
-            .collect();
+        let locs: Vec<Value> = self.lookup(name).iter().map(|e| e.location()).collect();
         if locs.is_empty() {
             Value::Null
         } else {
@@ -477,7 +477,11 @@ fn probe_stdout(cmd: &str, args: &[&str]) -> Option<String> {
     }
     let s = String::from_utf8(out.stdout).ok()?;
     let s = s.trim();
-    if s.is_empty() { None } else { Some(s.to_string()) }
+    if s.is_empty() {
+        None
+    } else {
+        Some(s.to_string())
+    }
 }
 
 fn home_dir() -> Option<PathBuf> {
@@ -486,7 +490,10 @@ fn home_dir() -> Option<PathBuf> {
 
 /// 依赖缓存的目录形状，跟装在哪无关：crates.io 源码总是 `registry/src`，Go module 总是 `pkg/mod`。
 pub(crate) fn has_library_layout(path: &Path) -> bool {
-    let n = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+    let n = path
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_ascii_lowercase();
     const LAYOUTS: &[&str] = &[
         "/rustlib/src/",
         "/registry/src/",
@@ -735,7 +742,11 @@ fn markup_to_string(contents: &Value) -> String {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string(),
-        Value::Array(a) => a.iter().map(markup_to_string).collect::<Vec<_>>().join("\n"),
+        Value::Array(a) => a
+            .iter()
+            .map(markup_to_string)
+            .collect::<Vec<_>>()
+            .join("\n"),
         _ => String::new(),
     }
 }

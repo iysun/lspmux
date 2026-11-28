@@ -11,6 +11,7 @@ flowchart LR
   editor["编辑器"] <-->|stdio| mux["lspmux"]
   mux --> up["上游语言服务器"]
   mux --> tags["落盘符号索引（T3）"]
+  mux --> fmt["PATH formatter（stdin/stdout）"]
   mux --> pkg["安装目录里的可执行文件（T4）"]
 ```
 
@@ -30,6 +31,7 @@ lspmux 接管：
 
 - 按配置拉起零个或多个上游，转发 LSP（按 `languageId` 第一次用到再启动）。
 - 维护一份落盘的符号索引，查询时加载到内存，作为和上游并列的源（T3），不是语义空了才顶上。
+- 按 `[[language]].format` 跑 PATH 上的 stdin/stdout 工具；配了就盖过上游自带的格式化（替换 Emacs apheleia）。
 - 安装并记录第一版那几个 server 的启动 argv（T4）。
 
 编辑器继续做：
@@ -74,6 +76,11 @@ id = "makefile"
 servers = []
 tags = true            # 只要 tags
 
+[[language]]
+id = "shellscript"
+servers = []
+format = ["shfmt"]     # 配了就盖过 LSP 自带格式化；stdin/stdout
+
 [[server]]
 name = "clangd"
 argv = ["clangd"]
@@ -83,7 +90,27 @@ enable = true          # 总闸。false 时所有 language 都不读索引
 symbol_timeout = "300ms"
 ```
 
-每个 `[[language]]` 两路独立：`servers` 空 = 不拉 LSP；`tags = false` = 不查索引。组合是「两个都开 / 只 LSP / 只 tags」。省略 `tags` 等于 `true`。未出现在表里的 `languageId` 没有上游，也不查 tags。`[ctags].enable = false` 盖过所有 `tags = true`。
+每个 `[[language]]` 三路独立：`servers` 空 = 不拉 LSP；`tags = false` 或不在表里 = 不查索引；`format` 省略或 `[]` = 没有 argv 格式化。省略 `tags` 等于 `true`。未出现在表里的 `languageId` 没有上游，也不查 tags、不跑 formatter。`[ctags].enable = false` 盖过所有 `tags = true`。
+
+`format` 不是 LSP 上游：mux 把文档全文写进 stdin，读 stdout 当新文本，回一条覆盖全文件的 `TextEdit`（`rangeFormatting` 同样整篇替换，不切片段）。argv 里的 `$FILE` 换成文档路径；工作目录是文件所在目录（prettier / shfmt 的配置文件靠这个）。缺二进制或非 0 退出回错误，不装成空编辑。**配了非空 `format` 就盖过上游的 formatting**（typescript-language-server / vscode-html 仍做跳转和诊断，但 `SPC f` 走 prettier / oxfmt / shfmt）。未配才走 `servers` 里第一个声明了 `documentFormattingProvider` 的。overlay 只写 `format` 时不要改 `servers`。
+
+用户配置示例（不进内置表，本机没有 prettier 时不要写）：
+
+```toml
+[[language]]
+id = "javascript"
+format = ["prettier", "--stdin-filepath", "$FILE"]
+
+[[language]]
+id = "typescript"
+format = ["prettier", "--stdin-filepath", "$FILE"]
+
+[[language]]
+id = "html"
+format = ["prettier", "--stdin-filepath", "$FILE"]
+```
+
+`oxfmt --stdin-filepath $FILE` 同理。eslint 是 linter，`--fix --stdin` 能塞进这条 argv，但不是这个模型的首选。
 
 T1 的 `servers` 是上面 `[[server]]` 的 `name`，argv 直接拉起。T4 起名字才指向注册表包；未展开的绝对路径规则不变。一个 `languageId` 下列出多个，就是现在 rass 聚合 HTML 的那种接法。`symbol_timeout` 只限制向上游要 `workspace/symbol` 时等多久（T3）。
 
@@ -117,7 +144,8 @@ T1 的 `servers` 是上面 `[[server]]` 的 `name`，argv 直接拉起。T4 起�
 | codeAction、completion | 全部，列表接在一起 |
 | completionItem/resolve、codeAction/resolve | 只发给产生该 item 的上游（item.`data` 里带 lspmux 标记） |
 | 带 `position` 的请求（仅 `html`） | 光标在 script 里去掉 `vscode-css`，在 style 里去掉 `typescript`，其余位置这两路都去掉。其它名字的上游不过滤 |
-| formatting、rangeFormatting、rename | 只发给 `servers` 里第一个声明了该能力的。HTML 因此把 `vscode-html` 放在第一位。vscode-html / vscode-css 的 `initialization.provideFormatter` 必须为 true，否则它们不声明格式化，请求会落到 typescript。typescript 打开的是切出来的 JS，整篇替换会把 HTML 缓冲区写成那份空白文档 |
+| formatting、rangeFormatting | 该语言配了 `format` 则跑 argv，不发给上游。未配才发给 `servers` 里第一个声明了该能力的。HTML 未配 formatter 时因此要把 `vscode-html` 放在第一位，且 `provideFormatter = true`，否则会落到 typescript，整篇替换会把 HTML 写成切出来的空白文档 |
+| rename | 只发给 `servers` 里第一个声明了该能力的 |
 | workspace/symbol | T1：全部上游拼接。T3：开了 tags 的语言把索引命中与上游拼在一起 |
 | 其它请求 | 第一个上游 |
 
@@ -132,7 +160,8 @@ T3。tags 是和上游并列的源，不是补位。某 `languageId` 是否查�
 | definition、hover | 上游，合并去重 | 索引 | 上游与 tags 并在一起；definition 按 URI+行去重，冲突留上游 |
 | documentSymbol | 上游（有层级优先） | 扁平 `SymbolInformation` | 上游非空则保留其形状，再接索引里合并键没见过的项 |
 | workspace/symbol | 上游拼接 | 索引里对得上查询串的项 | 先上游（`symbol_timeout` 内），再接索引里没见过的项 |
-| references、formatting、rename、codeAction、诊断 | 上游；没有上游就空 | 空 | 只有上游 |
+| references、rename、codeAction、诊断 | 上游；没有上游就空 | 空 | 只有上游 |
+| formatting、rangeFormatting | 有 `format` 则 argv，否则上游；都没有则空 | `format` argv；没有则空 | 有 `format` 则 argv，否则上游 |
 | completion | 上游（T1 已做） | 索引（kind / signature 做 `detail`） | 上游与 tags 拼接，tags 项 `label` 去重后接在后面 |
 
 两个都开时 **按 URI+行去重，冲突留上游的精确位置**，丢掉 tags 那条。tags 独有的符号（上游没报到的文件/名字）仍然留下。这不是「上游非空就丢掉全部 tags」，也不是把列号为 0 的 tags 命中和 LSP 的精确 range 当成两条。剩余多于一条时由编辑器列出 `Location[]`（peek 的数据）。
@@ -201,6 +230,6 @@ T3 的完成标准是 **换掉 citre**。eglot 只连 lspmux；跳转、hover、
 ## 已知取舍
 
 - 对编辑器的 initialize 用合成能力，上游按语言懒启动。打开 HTML 不会拉 clangd。
-- formatting 和 rename 在多上游时只走列表里第一个声明了该能力的。`<script>` 里的名字因此不会交给 typescript 格式化或重命名。诊断、补全、跳转会问到它。
+- formatting：配了 `[[language]].format` 就走 argv；否则多上游时只走列表里第一个声明了该能力的。rename 仍只走第一个。`<script>` 里的名字因此不会交给 typescript 重命名。诊断、补全、跳转会问到它。
 - `workspace/symbol` 的上游部分有超时（T3 与 tags 一起收紧）；T1 用通用聚合超时（3s），超时带着已经拿到的结果返回。
 - 补全 item 的 `data` 会被包一层 lspmux 标记，好把 resolve 送回原上游。

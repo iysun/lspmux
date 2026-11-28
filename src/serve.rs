@@ -28,6 +28,10 @@ enum Event {
     EditorClosed,
     InitTimeout,
     AggTimeout(RequestId),
+    FormatDone {
+        id: RequestId,
+        result: std::result::Result<Value, String>,
+    },
 }
 
 struct Upstream {
@@ -152,6 +156,7 @@ where
                     Some(Event::Editor(msg)) => session.on_editor(msg),
                     Some(Event::InitTimeout) => session.on_init_timeout(),
                     Some(Event::AggTimeout(id)) => session.on_agg_timeout(id),
+                    Some(Event::FormatDone { id, result }) => session.on_format_done(id, result),
                 }
             }
             up = up_rx.recv() => {
@@ -239,6 +244,13 @@ impl Session {
                 return;
             }
             _ => {}
+        }
+        if matches!(
+            method.as_str(),
+            "textDocument/formatting" | "textDocument/rangeFormatting"
+        ) && self.try_argv_format(id.clone(), &params)
+        {
+            return;
         }
         let tags = self.tags_result(&method, &params);
         let names = self.route_names(&method, &params);
@@ -556,6 +568,46 @@ impl Session {
         }
     }
 
+    fn try_argv_format(&mut self, id: RequestId, params: &Value) -> bool {
+        let Some(uri) = params.pointer("/textDocument/uri").and_then(Value::as_str) else {
+            return false;
+        };
+        let Some(doc) = self.documents.get(uri) else {
+            return false;
+        };
+        let Some(argv) = self.config.format_argv(&doc.language_id) else {
+            return false;
+        };
+        let argv = argv.to_vec();
+        let text = doc.text.clone();
+        let file = tags::uri_to_path(uri);
+        let tx = self.event_tx.clone();
+        tokio::spawn(async move {
+            let result = match crate::format::run(&argv, &text, file.as_deref()).await {
+                Ok(formatted) => Ok(crate::format::whole_file_edits(&text, &formatted)),
+                Err(err) => Err(format!("[lspmux] {err}")),
+            };
+            let _ = tx.send(Event::FormatDone { id, result });
+        });
+        true
+    }
+
+    fn on_format_done(&mut self, id: RequestId, result: std::result::Result<Value, String>) {
+        match result {
+            Ok(edits) => {
+                self.to_editor.send(Rpc::response_ok(id, edits)).ok();
+            }
+            Err(message) => {
+                self.to_editor
+                    .send(Rpc::response_err(
+                        id,
+                        json!({ "code": -32603, "message": message }),
+                    ))
+                    .ok();
+            }
+        }
+    }
+
     fn flush_queued(&mut self) {
         let queued: Vec<_> = self.queued.drain(..).collect();
         for msg in queued {
@@ -803,9 +855,16 @@ impl Session {
     }
 
     fn note_diagnostics(&mut self, server: &str, params: &mut Value) {
-        let Some(uri) = params.get("uri").and_then(Value::as_str).map(str::to_string) else {
+        let Some(uri) = params
+            .get("uri")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+        else {
             self.to_editor
-                .send(Rpc::notify("textDocument/publishDiagnostics", params.clone()))
+                .send(Rpc::notify(
+                    "textDocument/publishDiagnostics",
+                    params.clone(),
+                ))
                 .ok();
             return;
         };
@@ -908,10 +967,7 @@ impl Session {
             merged.payload = tags::fold_tags(method, merged.payload, tags);
         }
         if !self.editor_snippets
-            && matches!(
-                method,
-                "textDocument/completion" | "completionItem/resolve"
-            )
+            && matches!(method, "textDocument/completion" | "completionItem/resolve")
         {
             flatten_snippets(&mut merged.payload);
         }
@@ -943,7 +999,9 @@ impl Session {
         }
         match method {
             "textDocument/definition" | "textDocument/hover" | "textDocument/completion" => {
-                let uri = params.pointer("/textDocument/uri").and_then(Value::as_str)?;
+                let uri = params
+                    .pointer("/textDocument/uri")
+                    .and_then(Value::as_str)?;
                 let doc = self.documents.get(uri)?;
                 let partial = method == "textDocument/completion";
                 let name = tags::query_ident(params, &doc.text, partial)?;
@@ -966,7 +1024,9 @@ impl Session {
                 Some(payload)
             }
             "textDocument/documentSymbol" => {
-                let uri = params.pointer("/textDocument/uri").and_then(Value::as_str)?;
+                let uri = params
+                    .pointer("/textDocument/uri")
+                    .and_then(Value::as_str)?;
                 let path = tags::uri_to_path(uri)?;
                 Some(idx.document_symbols(&path))
             }
@@ -989,7 +1049,10 @@ fn position_kind(params: &Value, text: &str) -> Option<RegionKind> {
 fn rewrite_embedded(method: &str, params: &mut Value, language_id: &str, text: &str) {
     match method {
         "textDocument/didOpen" => {
-            if let Some(td) = params.get_mut("textDocument").and_then(Value::as_object_mut) {
+            if let Some(td) = params
+                .get_mut("textDocument")
+                .and_then(Value::as_object_mut)
+            {
                 td.insert("languageId".into(), json!(language_id));
                 td.insert("text".into(), json!(text));
             }

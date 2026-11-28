@@ -179,7 +179,8 @@ fn blank(text: &str, out: &mut String) {
 mod tests {
     use super::*;
 
-    const HTML: &str = "<html>\n<script>\n  console.log(hello)\n</script>\n<style>\n  #a{}\n</style>\n</html>\n";
+    const HTML: &str =
+        "<html>\n<script>\n  console.log(hello)\n</script>\n<style>\n  #a{}\n</style>\n</html>\n";
 
     #[test]
     fn javascript_slice_keeps_lines() {
@@ -202,7 +203,8 @@ mod tests {
 
     #[test]
     fn json_script_is_not_javascript() {
-        let html = "<script type=\"application/json\">{\"a\":1}</script>\n<script>\nhello\n</script>\n";
+        let html =
+            "<script type=\"application/json\">{\"a\":1}</script>\n<script>\nhello\n</script>\n";
         let embedded = embedded_text(html, RegionKind::Javascript);
         assert!(!embedded.contains("{\"a\":1}"));
         assert!(embedded.contains("hello"));

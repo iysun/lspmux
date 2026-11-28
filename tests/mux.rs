@@ -16,7 +16,7 @@ fn html_pair() -> Config {
     Config {
         language: vec![Language {
             id: "html".into(),
-            servers: vec!["html".into(), "css".into()],
+            servers: Some(vec!["html".into(), "css".into()]),
             ..Default::default()
         }],
         server: vec![
@@ -203,7 +203,7 @@ fn snippet_html() -> Config {
     Config {
         language: vec![Language {
             id: "html".into(),
-            servers: vec!["html".into()],
+            servers: Some(vec!["html".into()]),
             ..Default::default()
         }],
         server: vec![ServerSpec {
@@ -358,8 +358,9 @@ async fn tags_only_definition_and_completion() {
     let cfg = Config {
         language: vec![Language {
             id: "c".into(),
-            servers: vec![],
+            servers: Some(vec![]),
             tags: Some(true),
+            ..Default::default()
         }],
         ctags: Ctags {
             enable: true,
@@ -445,8 +446,9 @@ async fn tags_index_request_without_autoindex() {
     let cfg = Config {
         language: vec![Language {
             id: "c".into(),
-            servers: vec![],
+            servers: Some(vec![]),
             tags: Some(true),
+            ..Default::default()
         }],
         ctags: Ctags {
             enable: true,
@@ -496,7 +498,9 @@ async fn tags_index_request_without_autoindex() {
     assert!(
         before.is_none()
             || before == Some(&Value::Null)
-            || before.and_then(Value::as_array).is_some_and(|a| a.is_empty()),
+            || before
+                .and_then(Value::as_array)
+                .is_some_and(|a| a.is_empty()),
         "{resp:?}"
     );
 
@@ -525,4 +529,127 @@ async fn tags_index_request_without_autoindex() {
         .await;
     let arr = resp.result().and_then(Value::as_array).unwrap();
     assert!(!arr.is_empty(), "{resp:?}");
+}
+
+fn fake_formatter() -> String {
+    env!("CARGO_BIN_EXE_fake_formatter").to_string()
+}
+
+async fn handshake_lang(client: &mut Client, language_id: &str, uri: &str, text: &str) {
+    client
+        .send(&Rpc::request(
+            RequestId::Number(1),
+            "initialize",
+            json!({
+                "capabilities": {},
+                "processId": null,
+                "rootUri": null
+            }),
+        ))
+        .await;
+    client
+        .recv_until(|m| m.is_response() && m.id() == Some(RequestId::Number(1)))
+        .await;
+    client.send(&Rpc::notify("initialized", json!({}))).await;
+    client
+        .send(&Rpc::notify(
+            "textDocument/didOpen",
+            json!({
+                "textDocument": {
+                    "uri": uri,
+                    "languageId": language_id,
+                    "version": 1,
+                    "text": text
+                }
+            }),
+        ))
+        .await;
+}
+
+#[tokio::test]
+async fn argv_formatter_when_no_lsp() {
+    let cfg = Config {
+        language: vec![Language {
+            id: "shellscript".into(),
+            servers: Some(vec![]),
+            tags: Some(false),
+            format: Some(vec![fake_formatter()]),
+        }],
+        ..Default::default()
+    };
+    let mut c = start(cfg).await;
+    handshake_lang(&mut c, "shellscript", "file:///t.sh", "messy()\n").await;
+    c.send(&Rpc::request(
+        RequestId::Number(5),
+        "textDocument/formatting",
+        json!({
+            "textDocument": { "uri": "file:///t.sh" },
+            "options": { "tabSize": 2, "insertSpaces": true }
+        }),
+    ))
+    .await;
+    let resp = c
+        .recv_until(|m| m.is_response() && m.id() == Some(RequestId::Number(5)))
+        .await;
+    let edits = resp.result().unwrap().as_array().unwrap();
+    assert_eq!(edits.len(), 1, "{resp:?}");
+    assert_eq!(edits[0]["newText"], "tidy()\n");
+}
+
+#[tokio::test]
+async fn argv_formatter_beats_lsp() {
+    let mut cfg = html_pair();
+    cfg.language[0].format = Some(vec![fake_formatter()]);
+    let mut c = start(cfg).await;
+    handshake(&mut c).await;
+    c.send(&Rpc::notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": { "uri": "file:///t.html", "version": 2 },
+            "contentChanges": [{ "text": "messy html" }]
+        }),
+    ))
+    .await;
+    c.send(&Rpc::request(
+        RequestId::Number(5),
+        "textDocument/formatting",
+        json!({
+            "textDocument": { "uri": "file:///t.html" },
+            "options": { "tabSize": 2, "insertSpaces": true }
+        }),
+    ))
+    .await;
+    let resp = c
+        .recv_until(|m| m.is_response() && m.id() == Some(RequestId::Number(5)))
+        .await;
+    let edits = resp.result().unwrap().as_array().unwrap();
+    assert_eq!(edits[0]["newText"], "tidy html", "{resp:?}");
+}
+
+#[tokio::test]
+async fn missing_formatter_returns_error() {
+    let cfg = Config {
+        language: vec![Language {
+            id: "shellscript".into(),
+            servers: Some(vec![]),
+            tags: Some(false),
+            format: Some(vec!["lspmux-no-such-formatter".into()]),
+        }],
+        ..Default::default()
+    };
+    let mut c = start(cfg).await;
+    handshake_lang(&mut c, "shellscript", "file:///t.sh", "echo\n").await;
+    c.send(&Rpc::request(
+        RequestId::Number(5),
+        "textDocument/formatting",
+        json!({
+            "textDocument": { "uri": "file:///t.sh" },
+            "options": { "tabSize": 2, "insertSpaces": true }
+        }),
+    ))
+    .await;
+    let resp = c
+        .recv_until(|m| m.is_response() && m.id() == Some(RequestId::Number(5)))
+        .await;
+    assert!(resp.error().is_some(), "{resp:?}");
 }

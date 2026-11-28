@@ -86,10 +86,7 @@ async fn main() {
                             "newText": snippet
                         });
                     }
-                    Rpc::response_ok(
-                        id,
-                        json!({ "isIncomplete": false, "items": [item] }),
-                    )
+                    Rpc::response_ok(id, json!({ "isIncomplete": false, "items": [item] }))
                 }
                 "completionItem/resolve" => {
                     let mut item = params;

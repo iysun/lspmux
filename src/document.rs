@@ -70,6 +70,20 @@ fn position(range: &Value, key: &str) -> (u32, u32) {
     (line, character)
 }
 
+pub fn utf16_end_position(text: &str) -> (u32, u32) {
+    let mut line = 0u32;
+    let mut character = 0u32;
+    for c in text.chars() {
+        if c == '\n' {
+            line += 1;
+            character = 0;
+        } else {
+            character += c.len_utf16() as u32;
+        }
+    }
+    (line, character)
+}
+
 pub fn utf16_pos_to_byte(text: &str, line: u32, character: u32) -> usize {
     let mut cur_line = 0u32;
     let mut idx = 0usize;
@@ -126,7 +140,11 @@ pub fn ident_at(text: &str, line: u32, character: u32, partial: bool) -> Option<
         }
     }
     let s = std::str::from_utf8(&bytes[start..end]).ok()?;
-    if s.is_empty() { None } else { Some(s.to_string()) }
+    if s.is_empty() {
+        None
+    } else {
+        Some(s.to_string())
+    }
 }
 
 fn is_ident_byte(b: u8) -> bool {
@@ -167,9 +185,23 @@ mod tests {
 
     #[test]
     fn ident_full_and_partial() {
-        assert_eq!(ident_at("hello_world", 0, 3, false).as_deref(), Some("hello_world"));
-        assert_eq!(ident_at("hello_world", 0, 4, true).as_deref(), Some("hello"));
+        assert_eq!(
+            ident_at("hello_world", 0, 3, false).as_deref(),
+            Some("hello_world")
+        );
+        assert_eq!(
+            ident_at("hello_world", 0, 4, true).as_deref(),
+            Some("hello")
+        );
         assert_eq!(ident_at("  foo  ", 0, 2, false).as_deref(), Some("foo"));
         assert_eq!(ident_at("   ", 0, 1, false), None);
+    }
+
+    #[test]
+    fn utf16_end_counts_lines() {
+        assert_eq!(utf16_end_position(""), (0, 0));
+        assert_eq!(utf16_end_position("ab"), (0, 2));
+        assert_eq!(utf16_end_position("ab\n"), (1, 0));
+        assert_eq!(utf16_end_position("a😀"), (0, 3));
     }
 }
