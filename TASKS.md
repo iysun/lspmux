@@ -42,7 +42,9 @@
 - [x] 进程内引擎：ctags JSON → `$XDG_CACHE_HOME/lspmux/indexes/`，查询走内存
 - [x] 按 language 开关；definition URI+行去重留上游；hover / 符号 / 补全合并
 - [x] `didOpen` 索引 content root；`didSave` 增量
-- [x] Emacs 卸 citre；`SPC p`/`c`/`u` 删掉，跳转用 `gd` / `M-.`
+- [x] 不索引 SDK/包缓存；workspace 外的 didOpen 忽略
+- [x] 自动索引由 `autoIndex` 入参控制；`lspmux/index` 手动建；Emacs 项目才自动，`SPC c` 手动
+- [x] Emacs 卸 citre；跳转用 `gd` / `M-.`
 - [x] `cargo test` 通过（含 tags-only 假工作区）
 
 ### T4 — `lspmux install`

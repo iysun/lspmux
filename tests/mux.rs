@@ -374,7 +374,8 @@ async fn tags_only_definition_and_completion() {
         json!({
             "capabilities": {},
             "processId": null,
-            "rootUri": root
+            "rootUri": root,
+            "initializationOptions": { "autoIndex": true }
         }),
     ))
     .await;
@@ -428,4 +429,100 @@ async fn tags_only_definition_and_completion() {
         .filter_map(|i| i["label"].as_str())
         .collect();
     assert!(labels.iter().any(|l| *l == "widget_fn"), "{labels:?}");
+}
+
+#[tokio::test]
+async fn tags_index_request_without_autoindex() {
+    if !ctags_available() {
+        eprintln!("skip tags_index_request_without_autoindex: no universal-ctags");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("widget.c");
+    std::fs::write(&src, "int widget_fn(void) { return 1; }\n").unwrap();
+    let uri = format!("file://{}", src.display());
+    let root = format!("file://{}", dir.path().display());
+    let cfg = Config {
+        language: vec![Language {
+            id: "c".into(),
+            servers: vec![],
+            tags: Some(true),
+        }],
+        ctags: Ctags {
+            enable: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut c = start(cfg).await;
+    c.send(&Rpc::request(
+        RequestId::Number(1),
+        "initialize",
+        json!({
+            "capabilities": {},
+            "processId": null,
+            "rootUri": root
+        }),
+    ))
+    .await;
+    c.recv_until(|m| m.is_response() && m.id() == Some(RequestId::Number(1)))
+        .await;
+    c.send(&Rpc::notify("initialized", json!({}))).await;
+    c.send(&Rpc::notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": uri,
+                "languageId": "c",
+                "version": 1,
+                "text": "int widget_fn(void) { return 1; }\n"
+            }
+        }),
+    ))
+    .await;
+    c.send(&Rpc::request(
+        RequestId::Number(2),
+        "textDocument/definition",
+        json!({
+            "textDocument": { "uri": uri },
+            "position": { "line": 0, "character": 6 }
+        }),
+    ))
+    .await;
+    let resp = c
+        .recv_until(|m| m.is_response() && m.id() == Some(RequestId::Number(2)))
+        .await;
+    let before = resp.result();
+    assert!(
+        before.is_none()
+            || before == Some(&Value::Null)
+            || before.and_then(Value::as_array).is_some_and(|a| a.is_empty()),
+        "{resp:?}"
+    );
+
+    c.send(&Rpc::request(
+        RequestId::Number(3),
+        "lspmux/index",
+        json!({ "uri": uri }),
+    ))
+    .await;
+    let indexed = c
+        .recv_until(|m| m.is_response() && m.id() == Some(RequestId::Number(3)))
+        .await;
+    assert!(indexed.error().is_none(), "{indexed:?}");
+
+    c.send(&Rpc::request(
+        RequestId::Number(4),
+        "textDocument/definition",
+        json!({
+            "textDocument": { "uri": uri },
+            "position": { "line": 0, "character": 6 }
+        }),
+    ))
+    .await;
+    let resp = c
+        .recv_until(|m| m.is_response() && m.id() == Some(RequestId::Number(4)))
+        .await;
+    let arr = resp.result().and_then(Value::as_array).unwrap();
+    assert!(!arr.is_empty(), "{resp:?}");
 }

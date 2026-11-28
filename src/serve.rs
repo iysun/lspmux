@@ -69,6 +69,7 @@ struct Session {
     next_stash: u64,
     commands: HashMap<String, String>,
     index: Option<Index>,
+    auto_index: bool,
 }
 
 pub async fn run(config: Config) -> Result<()> {
@@ -137,6 +138,7 @@ where
         next_stash: 1,
         commands: HashMap::new(),
         index: None,
+        auto_index: false,
     };
 
     loop {
@@ -232,6 +234,10 @@ impl Session {
                     }
                 }
             }
+            "lspmux/index" => {
+                self.on_index_request(id, &params);
+                return;
+            }
             _ => {}
         }
         let tags = self.tags_result(&method, &params);
@@ -296,7 +302,11 @@ impl Session {
                     if self.config.tags_enabled_for(&lang) {
                         if let Some(path) = tags::uri_to_path(&uri) {
                             if let Some(idx) = &mut self.index {
-                                idx.ensure_file(&path);
+                                if self.auto_index {
+                                    idx.ensure_file(&path);
+                                } else {
+                                    idx.hydrate_file(&path);
+                                }
                             }
                         }
                     }
@@ -486,6 +496,10 @@ impl Session {
                 self.index = Some(Index::open(root));
             }
         }
+        self.auto_index = params
+            .pointer("/initializationOptions/autoIndex")
+            .and_then(Value::as_bool)
+            .unwrap_or(self.config.ctags.auto_index);
         self.editor_snippets = params
             .pointer("/capabilities/textDocument/completion/completionItem/snippetSupport")
             .and_then(Value::as_bool)
@@ -496,6 +510,50 @@ impl Session {
             .send(Rpc::response_ok(id, synthetic_initialize()))
             .ok();
         self.flush_queued();
+    }
+
+    fn on_index_request(&mut self, id: RequestId, params: &Value) {
+        let Some(idx) = self.index.as_mut() else {
+            self.to_editor
+                .send(Rpc::response_err(
+                    id,
+                    json!({ "code": -32603, "message": "tags indexing is disabled" }),
+                ))
+                .ok();
+            return;
+        };
+        let uri = params
+            .get("uri")
+            .and_then(Value::as_str)
+            .or_else(|| params.pointer("/textDocument/uri").and_then(Value::as_str));
+        let Some(path) = uri.and_then(tags::uri_to_path) else {
+            self.to_editor
+                .send(Rpc::response_err(
+                    id,
+                    json!({ "code": -32602, "message": "lspmux/index needs uri" }),
+                ))
+                .ok();
+            return;
+        };
+        match idx.index_now(&path) {
+            Ok(root) => {
+                tracing::info!(root = %root.display(), "indexed on request");
+                self.to_editor
+                    .send(Rpc::response_ok(
+                        id,
+                        json!({ "root": root.to_string_lossy() }),
+                    ))
+                    .ok();
+            }
+            Err(err) => {
+                self.to_editor
+                    .send(Rpc::response_err(
+                        id,
+                        json!({ "code": -32603, "message": err.to_string() }),
+                    ))
+                    .ok();
+            }
+        }
     }
 
     fn flush_queued(&mut self) {
@@ -950,6 +1008,11 @@ fn rewrite_embedded(method: &str, params: &mut Value, language_id: &str, text: &
 
 fn prepare_init_params(params: &Value) -> Value {
     let mut p = params.clone();
+    if let Some(opts) = p.pointer_mut("/initializationOptions") {
+        if let Some(obj) = opts.as_object_mut() {
+            obj.remove("autoIndex");
+        }
+    }
     // eglot 声明 textDocument.diagnostic（pull），但 lspmux 不对编辑器公布
     // diagnosticProvider，eglot 也就不会去拉。rust-analyzer 看到这项后改发
     // workspace/diagnostic/refresh，eglot 没有对应处理，诊断停在第一次推送。

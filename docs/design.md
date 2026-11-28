@@ -152,6 +152,8 @@ T3。tags 是 **进程内引擎**，不是再拉一个 `ctags-lsp` 子进程。
 - 把这些嵌套根当成 **content root**（对标 CLion 的 module），不要对父目录整树 `ctags -R`。
 - 某个 content root 里第一次 `didOpen` 才索引它；没打开过的兄弟仓不扫。
 - 跨仓跳转只覆盖已经编入索引的那些仓。
+- **何时自动索引由编辑器决定**，mux 不认 Emacs。`initialize.initializationOptions.autoIndex`（或工作区 `lspmux.toml` 的 `[ctags] autoIndex`）为真才在 didOpen 时建索引；否则只加载已有缓存。手动：请求 `lspmux/index`（`{ "uri": "file://..." }`）。Emacs 在 `.project` / `.git` / `project-list-file` 时传 `autoIndex: true`，`SPC c` 调 `lspmux/index`。
+- **库 / SDK 不当自动索引的 content root**（对标 CLion 的 External Libraries）：工具链 sysroot + 依赖缓存布局。workspace 外的路径忽略。
 
 单仓多语言（一个 git 里既有 Rust 又有 Python）：仍是一个 mux。LSP 按 `languageId` 懒启动；tags 索引是语言无关的，ctags 一次扫这个仓。
 

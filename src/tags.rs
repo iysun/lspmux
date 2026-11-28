@@ -5,6 +5,7 @@ use std::fs;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
@@ -61,21 +62,57 @@ impl Index {
     }
 
     pub fn ensure_file(&mut self, path: &Path) {
+        if is_library_path(path) {
+            tracing::debug!(path = %path.display(), "skip tags index for library path");
+            return;
+        }
         let Some(root) = content_root(path, &self.workspace) else {
             return;
         };
+        if is_library_path(&root) {
+            tracing::debug!(root = %root.display(), "skip tags index for library root");
+            return;
+        }
         self.ensure_root(&root);
+    }
+
+    /// 只加载已有缓存，不跑 ctags。`autoIndex` 为假时 didOpen 走这条。
+    pub fn hydrate_file(&mut self, path: &Path) {
+        let Some(root) = content_root(path, &self.workspace) else {
+            return;
+        };
+        if self.indexed_roots.contains(&root) {
+            return;
+        }
+        if self.load_root_if_fresh(&root) {
+            tracing::info!(root = %root.display(), "loaded tag index from cache");
+            self.indexed_roots.insert(root);
+        }
+    }
+
+    /// 编辑器显式请求：给这个文件所在 content root 建索引。
+    pub fn index_now(&mut self, path: &Path) -> anyhow::Result<PathBuf> {
+        let root = content_root(path, &self.workspace).ok_or_else(|| {
+            anyhow::anyhow!("file is outside the workspace")
+        })?;
+        self.indexed_roots.remove(&root);
+        self.ensure_root(&root);
+        Ok(root)
     }
 
     pub fn refresh_file(&mut self, path: &Path) {
         let canon = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let Some(root) = content_root(&canon, &self.workspace) else {
+            return;
+        };
+        if !self.indexed_roots.contains(&root) {
+            return;
+        }
         match run_ctags_files(canon.parent().unwrap_or(&canon), std::slice::from_ref(&canon)) {
             Ok(entries) => self.replace_file(&canon, entries),
             Err(err) => tracing::warn!(%err, path = %canon.display(), "ctags file"),
         }
-        if let Some(root) = content_root(&canon, &self.workspace) {
-            self.save_root(&root);
-        }
+        self.save_root(&root);
     }
 
     fn ensure_root(&mut self, root: &Path) {
@@ -317,6 +354,9 @@ pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
 }
 
 pub fn content_root(file: &Path, workspace: &Path) -> Option<PathBuf> {
+    if !file.starts_with(workspace) && file != workspace {
+        return None;
+    }
     let start = if file.is_dir() {
         file
     } else {
@@ -340,8 +380,123 @@ pub fn content_root(file: &Path, workspace: &Path) -> Option<PathBuf> {
     if start.starts_with(workspace) {
         Some(workspace.to_path_buf())
     } else {
-        Some(start.to_path_buf())
+        None
     }
+}
+
+/// 对标 CLion 的 Library Files：落在工具链 sysroot / 依赖缓存里，或路径是那种缓存的固定布局。
+pub(crate) fn is_library_path(path: &Path) -> bool {
+    is_library_path_with(path, toolchain_roots())
+}
+
+pub(crate) fn is_library_path_with(path: &Path, roots: &[PathBuf]) -> bool {
+    roots.iter().any(|root| path.starts_with(root)) || has_library_layout(path)
+}
+
+fn toolchain_roots() -> &'static [PathBuf] {
+    static ROOTS: OnceLock<Vec<PathBuf>> = OnceLock::new();
+    ROOTS.get_or_init(discover_toolchain_roots)
+}
+
+fn discover_toolchain_roots() -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    let mut add = |p: PathBuf| {
+        if p.as_os_str().is_empty() {
+            return;
+        }
+        if roots.iter().any(|r| p.starts_with(r)) {
+            return;
+        }
+        roots.retain(|r| !r.starts_with(&p));
+        roots.push(p);
+    };
+
+    if let Ok(v) = std::env::var("RUSTUP_HOME") {
+        add(PathBuf::from(v));
+    } else if let Some(home) = home_dir() {
+        add(home.join(".rustup"));
+    }
+    let cargo_home = std::env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| home_dir().map(|h| h.join(".cargo")));
+    if let Some(cargo) = cargo_home {
+        add(cargo.join("registry"));
+        add(cargo.join("git"));
+    }
+    if let Ok(v) = std::env::var("GOROOT") {
+        add(PathBuf::from(v));
+    }
+    if let Ok(v) = std::env::var("GOMODCACHE") {
+        add(PathBuf::from(v));
+    }
+    if let Ok(v) = std::env::var("GOPATH") {
+        for p in std::env::split_paths(&v) {
+            add(p.join("pkg").join("mod"));
+        }
+    } else if let Some(home) = home_dir() {
+        add(home.join("go").join("pkg").join("mod"));
+    }
+
+    if let Some(sysroot) = probe_stdout("rustc", &["--print", "sysroot"]) {
+        add(PathBuf::from(sysroot));
+    }
+    if let Some(json) = probe_stdout("go", &["env", "-json", "GOROOT", "GOMODCACHE", "GOPATH"]) {
+        add_go_env(&mut add, &json);
+    }
+
+    #[cfg(unix)]
+    {
+        add(PathBuf::from("/usr/include"));
+        add(PathBuf::from("/usr/local/include"));
+    }
+
+    tracing::debug!(?roots, "tag library roots");
+    roots
+}
+
+fn add_go_env(add: &mut impl FnMut(PathBuf), json: &str) {
+    let Ok(v) = serde_json::from_str::<Value>(json) else {
+        return;
+    };
+    for key in ["GOROOT", "GOMODCACHE"] {
+        if let Some(s) = v.get(key).and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            add(PathBuf::from(s));
+        }
+    }
+    if let Some(gp) = v.get("GOPATH").and_then(Value::as_str) {
+        for p in std::env::split_paths(gp) {
+            add(p.join("pkg").join("mod"));
+        }
+    }
+}
+
+fn probe_stdout(cmd: &str, args: &[&str]) -> Option<String> {
+    let out = Command::new(cmd).args(args).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let s = String::from_utf8(out.stdout).ok()?;
+    let s = s.trim();
+    if s.is_empty() { None } else { Some(s.to_string()) }
+}
+
+fn home_dir() -> Option<PathBuf> {
+    directories::BaseDirs::new().map(|b| b.home_dir().to_path_buf())
+}
+
+/// 依赖缓存的目录形状，跟装在哪无关：crates.io 源码总是 `registry/src`，Go module 总是 `pkg/mod`。
+pub(crate) fn has_library_layout(path: &Path) -> bool {
+    let n = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+    const LAYOUTS: &[&str] = &[
+        "/rustlib/src/",
+        "/registry/src/",
+        "/git/checkouts/",
+        "/pkg/mod/",
+        "/site-packages/",
+        "/dist-packages/",
+        "/node_modules/",
+    ];
+    LAYOUTS.iter().any(|s| n.contains(s))
 }
 
 fn is_project_marker(dir: &Path) -> bool {
@@ -772,6 +927,51 @@ mod tests {
         fs::write(&file, "int a;\n").unwrap();
         let root = content_root(&file, dir.path()).unwrap();
         assert_eq!(root, repo);
+    }
+
+    #[test]
+    fn content_root_outside_workspace_is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().join("proj");
+        let lib = dir.path().join("std").join("src");
+        fs::create_dir_all(&ws).unwrap();
+        fs::create_dir_all(&lib).unwrap();
+        let file = lib.join("macros.rs");
+        fs::write(&file, "fn x() {}\n").unwrap();
+        assert_eq!(content_root(&file, &ws), None);
+    }
+
+    #[test]
+    fn library_layout_not_host_paths() {
+        assert!(has_library_layout(Path::new(
+            "/opt/x/lib/rustlib/src/rust/library/std/src/macros.rs"
+        )));
+        assert!(has_library_layout(Path::new(
+            "/opt/cargo/registry/src/index.crates.io-hash/foo-1.0.0/src/lib.rs"
+        )));
+        assert!(has_library_layout(Path::new(
+            "/opt/go/pkg/mod/github.com/foo@v1.0.0/bar.go"
+        )));
+        assert!(has_library_layout(Path::new(
+            "/opt/py/lib/python3/dist-packages/requests/api.py"
+        )));
+        assert!(!has_library_layout(Path::new(
+            "/home/eason/work/projects/lspmux/src/main.rs"
+        )));
+        assert!(!has_library_layout(Path::new("/home/eason/test/main.rs")));
+    }
+
+    #[test]
+    fn library_path_uses_toolchain_roots() {
+        let roots = [PathBuf::from("/opt/my-go")];
+        assert!(is_library_path_with(
+            Path::new("/opt/my-go/src/fmt/print.go"),
+            &roots
+        ));
+        assert!(!is_library_path_with(
+            Path::new("/opt/my-go-project/src/main.go"),
+            &roots
+        ));
     }
 
     #[test]

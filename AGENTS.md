@@ -68,7 +68,7 @@ docs/                    # 需求与设计
 ## 硬约束
 
 - **不要往 stdout 打日志**。破坏 LSP 帧 = eglot 挂死。日志走 stderr：默认 `lspmux=info`，`-v` 或 `LSPMUX_LOG=debug`。
-- 第一版 **不实现** `install`。配置里的 server 名对应 `argv`，用 PATH 或绝对路径拉起。T3 tags 已接入：进程内引擎，缓存目录落盘，不写仓库 `tags` 文件，查询不调用 `readtags`。
+- 第一版 **不实现** `install`。配置里的 server 名对应 `argv`，用 PATH 或绝对路径拉起。T3 tags 已接入：进程内引擎，缓存目录落盘，不写仓库 `tags` 文件，查询不调用 `readtags`。**不要给工具链 sysroot / 依赖缓存自动建 tags**。自动索引默认关，编辑器传 `initializationOptions.autoIndex` 或发 `lspmux/index`。
 - 替换 rass 就必须转发 **completion**（含 `completionItem/resolve` 回原上游）。这是相对初稿「第一版不做补全」的明确偏离，见需求 REQ-COMPLETION。
 - 合并规则改之前先改 `docs/design.md` 对应表，再改 `merge.rs` / `route.rs`，并补测试。
 - 接 eglot 只动 `user-lisp/init-lsp.el` 的 `eglot-server-programs`（全部 mode 指向 `lspmux`）。

@@ -39,6 +39,9 @@ pub struct ServerSpec {
 pub struct Ctags {
     #[serde(default = "default_true")]
     pub enable: bool,
+    /// 打开文件时是否自动建索引。默认关；编辑器在 initialize 里传 `autoIndex`，或工作区 TOML 打开。
+    #[serde(default, alias = "autoIndex")]
+    pub auto_index: bool,
     #[serde(default = "default_tags_file")]
     pub file: String,
     #[serde(default = "default_symbol_timeout")]
@@ -61,6 +64,7 @@ impl Default for Ctags {
     fn default() -> Self {
         Self {
             enable: true,
+            auto_index: false,
             file: default_tags_file(),
             symbol_timeout: default_symbol_timeout(),
         }
@@ -123,7 +127,12 @@ impl Config {
             }
         }
         if other.ctags.file != default_tags_file() || !other.ctags.enable {
-            self.ctags = other.ctags;
+            self.ctags.enable = other.ctags.enable;
+            self.ctags.file = other.ctags.file;
+            self.ctags.symbol_timeout = other.ctags.symbol_timeout;
+        }
+        if other.ctags.auto_index {
+            self.ctags.auto_index = true;
         }
     }
 
