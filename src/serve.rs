@@ -9,6 +9,7 @@ use tokio::sync::mpsc;
 
 use crate::config::Config;
 use crate::document::Document;
+use crate::embed::{self, RegionKind};
 use crate::merge::{
     PayloadItem, empty_result, flatten_snippets, merge_responses, prefix_progress_token,
     split_progress_token, sync_kind,
@@ -56,6 +57,9 @@ struct Session {
     init_params: Value,
     queued: VecDeque<Rpc>,
     documents: HashMap<String, Document>,
+    /// uri → 上游名 → 该上游最近一次诊断。同一份 HTML 的 html/css/js 诊断要并成一次推送，
+    /// 否则 eglot 只用最后一条，把前面的错误清掉。
+    latest_diags: HashMap<String, HashMap<String, Vec<Value>>>,
     inflight: HashMap<RequestId, Inflight>,
     to_client_reqs: HashMap<RequestId, (String, RequestId)>,
     next_remap: i64,
@@ -122,6 +126,7 @@ where
         init_params: json!({}),
         queued: VecDeque::new(),
         documents: HashMap::new(),
+        latest_diags: HashMap::new(),
         inflight: HashMap::new(),
         to_client_reqs: HashMap::new(),
         next_remap: 1,
@@ -307,6 +312,7 @@ impl Session {
                     .unwrap_or_default();
                 if let Some(u) = &uri {
                     self.documents.remove(u);
+                    self.latest_diags.remove(u);
                 }
                 self.fanout_doc(method, &params, &lang, uri.as_deref());
             }
@@ -338,7 +344,9 @@ impl Session {
             .collect();
         for name in names {
             let mut p = params.clone();
-            if method == "textDocument/didChange" {
+            if let Some((lang, text)) = self.embedded_view(&name, language_id, uri) {
+                rewrite_embedded(method, &mut p, &lang, &text);
+            } else if method == "textDocument/didChange" {
                 if let Some(up) = self.upstreams.get(&name) {
                     if up.sync_kind != 2 {
                         if let Some(uri) = uri {
@@ -357,6 +365,31 @@ impl Session {
             }
             self.send_up(&name, Rpc::notify(method, p));
         }
+    }
+
+    /// HTML 打开时，css / typescript 收到的是切出来的文档，语言编号也改掉。
+    /// 区域外是空格，行列号和编辑器里的 HTML 一致。
+    fn embedded_view(
+        &self,
+        server: &str,
+        language_id: &str,
+        uri: Option<&str>,
+    ) -> Option<(String, String)> {
+        if language_id != "html" {
+            return None;
+        }
+        let kind = match server {
+            "vscode-css" => RegionKind::Css,
+            "typescript" => RegionKind::Javascript,
+            _ => return None,
+        };
+        let doc = self.documents.get(uri?)?;
+        let lang = match kind {
+            RegionKind::Css => "css",
+            RegionKind::Javascript => "javascript",
+            RegionKind::Html => "html",
+        };
+        Some((lang.to_string(), embed::embedded_text(&doc.text, kind)))
     }
 
     fn language_of(&self, msg: &Rpc) -> Option<String> {
@@ -546,12 +579,8 @@ impl Session {
             let mut params = msg.params();
             match method {
                 "textDocument/publishDiagnostics" => {
-                    if let Some(diags) = params.get_mut("diagnostics").and_then(Value::as_array_mut)
-                    {
-                        for d in diags {
-                            d["source"] = json!(name);
-                        }
-                    }
+                    self.note_diagnostics(&name, &mut params);
+                    return;
                 }
                 "$/progress" => prefix_progress_token(name, &mut params),
                 _ => {}
@@ -656,12 +685,18 @@ impl Session {
     fn candidates(&self, params: &Value) -> Vec<String> {
         if let Some(uri) = params.pointer("/textDocument/uri").and_then(Value::as_str) {
             if let Some(doc) = self.documents.get(uri) {
-                return self
+                let mut names: Vec<String> = self
                     .config
                     .servers_for(&doc.language_id)
                     .iter()
                     .map(|s| s.name.clone())
                     .collect();
+                if doc.language_id == "html" {
+                    if let Some(kind) = position_kind(params, &doc.text) {
+                        names.retain(|name| embed::server_covers(name, kind));
+                    }
+                }
+                return names;
             }
         }
         self.config
@@ -669,6 +704,40 @@ impl Session {
             .iter()
             .map(|s| s.name.clone())
             .collect()
+    }
+
+    fn note_diagnostics(&mut self, server: &str, params: &mut Value) {
+        let Some(uri) = params.get("uri").and_then(Value::as_str).map(str::to_string) else {
+            self.to_editor
+                .send(Rpc::notify("textDocument/publishDiagnostics", params.clone()))
+                .ok();
+            return;
+        };
+        let diags = params
+            .get_mut("diagnostics")
+            .and_then(Value::as_array_mut)
+            .map(std::mem::take)
+            .unwrap_or_default();
+        let mut tagged = Vec::with_capacity(diags.len());
+        for mut diag in diags {
+            if let Some(obj) = diag.as_object_mut() {
+                obj.insert("source".into(), json!(server));
+            }
+            tagged.push(diag);
+        }
+        let by_server = self.latest_diags.entry(uri.clone()).or_default();
+        by_server.insert(server.to_string(), tagged);
+        let mut merged = Vec::new();
+        for items in by_server.values() {
+            merged.extend(items.clone());
+        }
+        params["diagnostics"] = Value::Array(merged);
+        self.to_editor
+            .send(Rpc::notify(
+                "textDocument/publishDiagnostics",
+                params.clone(),
+            ))
+            .ok();
     }
 
     fn tag_origin(&mut self, server: &str, method: &str, payload: &mut Value) {
@@ -742,6 +811,33 @@ impl Session {
             flatten_snippets(&mut merged.payload);
         }
         self.to_editor.send(merged.into_rpc(id)).ok();
+    }
+}
+
+fn position_kind(params: &Value, text: &str) -> Option<RegionKind> {
+    let pos = params.get("position")?;
+    let line = pos.get("line")?.as_u64()? as u32;
+    let character = pos.get("character")?.as_u64()? as u32;
+    Some(embed::region_at(text, line, character))
+}
+
+fn rewrite_embedded(method: &str, params: &mut Value, language_id: &str, text: &str) {
+    match method {
+        "textDocument/didOpen" => {
+            if let Some(td) = params.get_mut("textDocument").and_then(Value::as_object_mut) {
+                td.insert("languageId".into(), json!(language_id));
+                td.insert("text".into(), json!(text));
+            }
+        }
+        "textDocument/didChange" => {
+            params["contentChanges"] = json!([{ "text": text }]);
+        }
+        "textDocument/didSave" => {
+            if params.get("text").is_some() {
+                params["text"] = json!(text);
+            }
+        }
+        _ => {}
     }
 }
 

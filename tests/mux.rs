@@ -316,18 +316,19 @@ async fn diagnostics_keep_source_per_upstream() {
     handshake(&mut c).await;
     let mut sources = Vec::new();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while sources.len() < 2 && tokio::time::Instant::now() < deadline {
+    while sources != ["css", "html"] && tokio::time::Instant::now() < deadline {
         let msg = tokio::time::timeout(Duration::from_secs(2), c.recv())
             .await
             .expect("diag timeout");
         if msg.method() == Some("textDocument/publishDiagnostics") {
-            let src = msg.params()["diagnostics"][0]["source"]
-                .as_str()
+            sources = msg.params()["diagnostics"]
+                .as_array()
                 .unwrap()
-                .to_string();
-            sources.push(src);
+                .iter()
+                .filter_map(|d| d["source"].as_str().map(str::to_string))
+                .collect();
+            sources.sort();
         }
     }
-    sources.sort();
     assert_eq!(sources, ["css", "html"]);
 }

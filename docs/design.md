@@ -95,7 +95,9 @@ T1 的 `servers` 是上面 `[[server]]` 的 `name`，argv 直接拉起。T4 起�
 
 `didOpen` / `didChange` / `didClose` / `didSave` 发给该 `languageId` 下的全部上游。stdin 关闭、或收到 `shutdown` + `exit` 时，结束全部上游再退出。
 
-诊断只来自上游的 `textDocument/publishDiagnostics`，原样转给编辑器；`source` 若空则填上游的名字。tags 不产生诊断。转给上游的 `initialize` 去掉编辑器的 `textDocument.diagnostic`：lspmux 不向编辑器公布 `diagnosticProvider`，编辑器不会 pull。上游若看到这项，会改发 `workspace/diagnostic/refresh` 而不再推送，eglot 没有这个请求的处理，打开文件之后的新错误就不再出现。
+`html` 会切分，和 vscode-html 的嵌入文档一样：`<script>`（含 `type="module"`）收成 JavaScript 发给 typescript，`<style>` 收成 CSS 发给 vscode-css，区域外换成空格、换行保留，所以行列号不用换算。vscode-html 仍收到整份 HTML。`application/json` 这类 script 不切进 JavaScript。光标在 script 里的请求只问 typescript 和 vscode-html，在 style 里只问 vscode-css 和 vscode-html，其余只问 vscode-html。同一 URI 上多个上游的 `publishDiagnostics` 合并成一次再给编辑器，避免后到的空列表把先到的错误清掉。
+
+诊断只来自上游的 `textDocument/publishDiagnostics`。同一 URI 先按上游合并再转给编辑器；`source` 若空则填上游的名字。tags 不产生诊断。转给上游的 `initialize` 去掉编辑器的 `textDocument.diagnostic`：lspmux 不向编辑器公布 `diagnosticProvider`，编辑器不会 pull。上游若看到这项，会改发 `workspace/diagnostic/refresh` 而不再推送，eglot 没有这个请求的处理，打开文件之后的新错误就不再出现。
 
 取消（`$/cancelRequest`）只转给已经收到原请求的上游。进度 token 在 lspmux 里加包名前缀再转给编辑器，避免两个上游撞 token。
 
