@@ -37,9 +37,9 @@
 - 不启动真实 html/css/ts server 也能证明 mux 正确
 - 文档不再写「实现语言是 Go」
 
-### T3 — tags 补位
+### T3 — tags 作为并列源
 
-按设计：definition / hover / documentSymbol / workspace/symbol。补全仍走上游，不并 tags。
+按设计：每个 `[[language]]` 可只开 LSP、只开 tags、或两个都开。definition / hover / documentSymbol / workspace/symbol 在开启的源上合并，不是补位。补全仍不并 tags。`lspmux tags` 生成索引。
 
 ### T4 — `lspmux install`
 

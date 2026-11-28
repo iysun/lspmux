@@ -20,6 +20,9 @@ pub struct Language {
     pub id: String,
     #[serde(default)]
     pub servers: Vec<String>,
+    /// `None` = 省略，视同 `true`（与 `[ctags].enable` 总闸相与）。
+    #[serde(default)]
+    pub tags: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -105,6 +108,9 @@ impl Config {
         for lang in other.language {
             if let Some(existing) = self.language.iter_mut().find(|l| l.id == lang.id) {
                 existing.servers = lang.servers;
+                if lang.tags.is_some() {
+                    existing.tags = lang.tags;
+                }
             } else {
                 self.language.push(lang);
             }
@@ -148,6 +154,17 @@ impl Config {
             .iter()
             .filter_map(|name| self.server(name))
             .collect()
+    }
+
+    pub fn tags_enabled_for(&self, language_id: &str) -> bool {
+        if !self.ctags.enable {
+            return false;
+        }
+        self.language
+            .iter()
+            .find(|l| l.id == language_id)
+            .map(|l| l.tags.unwrap_or(true))
+            .unwrap_or(false)
     }
 
     pub fn language_ids_for_server(&self, name: &str) -> Vec<&str> {
@@ -220,5 +237,58 @@ mod tests {
             .map(|s| s.name.as_str())
             .collect();
         assert_eq!(names, ["typescript"]);
+    }
+
+    #[test]
+    fn tags_switch_is_per_language() {
+        let cfg = Config::from_toml_str(
+            r#"
+            [[language]]
+            id = "c"
+            servers = ["clangd"]
+            tags = true
+
+            [[language]]
+            id = "python"
+            servers = ["pyright"]
+            tags = false
+
+            [[language]]
+            id = "makefile"
+            servers = []
+            tags = true
+
+            [[server]]
+            name = "clangd"
+            argv = ["clangd"]
+
+            [[server]]
+            name = "pyright"
+            argv = ["pyright-langserver", "--stdio"]
+            "#,
+        )
+        .unwrap();
+        assert!(cfg.tags_enabled_for("c"));
+        assert!(!cfg.tags_enabled_for("python"));
+        assert!(cfg.tags_enabled_for("makefile"));
+        assert!(cfg.servers_for("makefile").is_empty());
+        assert!(!cfg.tags_enabled_for("unknown"));
+    }
+
+    #[test]
+    fn ctags_enable_false_disables_all_languages() {
+        let cfg = Config::from_toml_str(
+            r#"
+            [[language]]
+            id = "c"
+            servers = ["clangd"]
+            tags = true
+
+            [ctags]
+            enable = false
+            "#,
+        )
+        .unwrap();
+        assert!(!cfg.tags_enabled_for("c"));
     }
 }

@@ -12,7 +12,7 @@
 | REQ-STDOUT | MUST | T1 | stdout 只有 `Content-Length` LSP 帧。自身日志和上游 stderr 走 stderr。 |
 | REQ-HTML | MUST | T1 | 默认配置把 `html` 接到 vscode-html、vscode-css、typescript 三条 argv。 |
 | REQ-PATH-ARGV | MUST | T1 | T1 不安装语言服务器。配置里的 argv 按 PATH / 绝对路径拉起。拉起失败则跳过该上游，其余继续。 |
-| REQ-CONFIG | MUST | T1 | 用户 TOML（XDG/`%AppData%`）为主体；工作区根 `lspmux.toml` 按 `languageId` 覆盖 server 列表。无配置文件时用内置语言表（C/Python/JS/HTML/CSS/Go/Rust）。 |
+| REQ-CONFIG | MUST | T1 | 用户 TOML（XDG/`%AppData%`）为主体；工作区根 `lspmux.toml` 按 `languageId` 覆盖 `servers`（以及 T3 的 `tags`）。无配置文件时用内置语言表（C/Python/JS/HTML/CSS/Go/Rust）。 |
 | REQ-COMPLETION | MUST | T1 | 转发 `textDocument/completion` 与 `completionItem/resolve`。resolve 必须回到产生该 item 的上游。转给上游的 initialize 固定声明 `snippetSupport`（vscode-html 否则不公布 completionProvider）。编辑器自己没声明时，把 snippet 收成纯文本再回给编辑器。 |
 | REQ-EMBED | MUST | T1 | `languageId` 为 `html` 时，`<script>`（无 type、module、javascript、ecmascript、babel）切成 JavaScript 发给名为 `typescript` 的上游，`<style>` 切成 CSS 发给名为 `vscode-css` 的上游。区域外换成空格、换行保留，URI 和行列号不变。`vscode-html` 收到原文。`application/json` 等不切。带 `position` 的请求按光标所在区域过滤这三路。 |
 | REQ-MERGE | MUST | T1 | 多上游结果按设计表合并：定义类去重、补全/codeAction 拼接、formatting/rename 只走第一个。同一 URI 的 `publishDiagnostics` 按上游保留最近一次，合并后再转给编辑器，并带上上游名。 |
@@ -31,7 +31,7 @@
 
 | ID | 级别 | 陈述 |
 |----|------|------|
-| REQ-TAGS | MUST | 语义结果缺失时用 Universal Ctags 补 definition / hover / documentSymbol / workspace/symbol。 |
+| REQ-TAGS | MUST | tags 与上游并列，按 `[[language]]` 独立开关（`servers` 空 = 不拉 LSP；`tags = false` = 不查索引；`[ctags].enable` 是总闸）。两个都开时 definition / hover / documentSymbol / workspace/symbol 合并去重，不是上游空了才用 tags。补全、诊断、references 仍不走 tags。 |
 | REQ-INSTALL | MUST | `lspmux install` 把注册表里的包装进自有目录，转发用绝对路径 argv。 |
 
 ## 非目标（现在）

@@ -22,14 +22,14 @@ Emacs 的 eglot 一个 buffer 只能连一个 server。现在的配置因此拆�
 - C/C++、Python、JS/TS 各挂各的 server。没有覆盖到的跳转靠 citre 查 tags。eglot 启动后会把头插 `eglot-xref-backend`，tags 回退还得在 hook 里抢回优先级。
 - server 二进制来自 scoop、pip、npm。rass 用 `CreateProcess` 拉子进程，解析不了 npm 的 `.cmd` 壳，HTML 预设才套了 `cmd /c`。
 
-lspmux 把这三截收进同一个程序：转发、tags 补位、安装。T1 只做转发。Neovim 的 mason 只对应第三截；这里的安装是子命令，下载进自有目录，转发时用登记好的 argv，不靠 `PATH`。
+lspmux 把这三截收进同一个程序：转发、tags 源、安装。T1 只做转发。Neovim 的 mason 只对应第三截；这里的安装是子命令，下载进自有目录，转发时用登记好的 argv，不靠 `PATH`。
 
 ## 边界
 
 lspmux 接管：
 
 - 按配置拉起零个或多个上游，转发 LSP（按 `languageId` 第一次用到再启动）。
-- 读工作区根的 `tags`，在约定的方法上补位（T3）。
+- 读工作区根的 `tags`，作为和上游并列的源（T3），不是语义空了才顶上。
 - 安装并记录第一版那几个 server 的启动 argv（T4）。
 
 编辑器继续做：
@@ -50,11 +50,11 @@ Universal Ctags 是本机依赖。`lspmux tags` 调用 `PATH` 上的 `ctags` 来
 | `lspmux install [name...]` | 把注册表里的包装进安装目录 | T4 |
 | `lspmux tags` | 在当前目录调 Universal Ctags，写出或更新 `./tags` | T3 |
 
-`serve` 不负责下载。二进制不在时，这一路上游视为没有，T3 的 tags 补位仍然工作，缺失写到 stderr。
+`serve` 不负责下载。二进制不在时，这一路上游视为没有；该语言若开了 tags，索引这一路照常。缺失写到 stderr。
 
 ## 配置
 
-两份 TOML，字段相同。用户配置是主体；工作区根如果有 `lspmux.toml`，按 `languageId` 覆盖服务器列表。没有用户文件时用内置语言表（C/Python/JS/HTML/CSS/Go/Rust 的 PATH argv）。
+两份 TOML，字段相同。用户配置是主体；工作区根如果有 `lspmux.toml`，按 `languageId` 覆盖 `servers` 和 `tags`。没有用户文件时用内置语言表（C/Python/JS/HTML/CSS/Go/Rust 的 PATH argv）。
 
 用户配置与安装目录：
 
@@ -64,26 +64,31 @@ Universal Ctags 是本机依赖。`lspmux tags` 调用 `PATH` 上的 `ctags` 来
 ```toml
 # languageId 与 LSP textDocument.languageId 一致，不写编辑器的 mode 名。
 [[language]]
-id = "html"
-servers = ["vscode-html", "vscode-css", "typescript"]
+id = "c"
+servers = ["clangd"]
+tags = true            # 默认 true：LSP 和 tags 一起
+
+[[language]]
+id = "python"
+servers = ["pyright"]
+tags = false           # 只要 LSP
+
+[[language]]
+id = "makefile"
+servers = []
+tags = true            # 只要 tags
 
 [[server]]
-name = "vscode-html"
-argv = ["vscode-html-language-server", "--stdio"]
-
-[[server]]
-name = "vscode-css"
-argv = ["vscode-css-language-server", "--stdio"]
-
-[[server]]
-name = "typescript"
-argv = ["typescript-language-server", "--stdio"]
+name = "clangd"
+argv = ["clangd"]
 
 [ctags]
-enable = true
+enable = true          # 总闸。false 时所有 language 都不读索引
 file = "tags"          # 相对工作区根
 symbol_timeout = "300ms"
 ```
+
+每个 `[[language]]` 两路独立：`servers` 空 = 不拉 LSP；`tags = false` = 不查索引。组合是「两个都开 / 只 LSP / 只 tags」。省略 `tags` 等于 `true`。未出现在表里的 `languageId` 没有上游，也不查 tags。`[ctags].enable = false` 盖过所有 `tags = true`。
 
 T1 的 `servers` 是上面 `[[server]]` 的 `name`，argv 直接拉起。T4 起名字才指向注册表包；未展开的绝对路径规则不变。一个 `languageId` 下列出多个，就是现在 rass 聚合 HTML 的那种接法。`symbol_timeout` 只限制向上游要 `workspace/symbol` 时等多久（T3）。
 
@@ -113,32 +118,31 @@ T1 的 `servers` 是上面 `[[server]]` 的 `name`，argv 直接拉起。T4 起�
 |---|---|
 | 文档同步 | 全部。`html` 时 `vscode-html` 收原文；名为 `vscode-css` 的上游收 `<style>` 切出来的 `css`；名为 `typescript` 的上游收 `<script>` 切出来的 `javascript`。区域外是空格，换行保留。这两路的 `didChange` 改成整篇替换 |
 | definition、hover、references、documentHighlight、typeDefinition、implementation、declaration | 全部（声明了对应 capability 的），结果合并去重 |
-| documentSymbol | 全部。任一上游返回非空就用上游的（有层级优先）；都空再用 tags（T3） |
+| documentSymbol | 全部上游。有层级的结果优先于扁平 `SymbolInformation`。T3 若该语言开了 tags，再并上索引里的扁平项 |
 | codeAction、completion | 全部，列表接在一起 |
 | completionItem/resolve、codeAction/resolve | 只发给产生该 item 的上游（item.`data` 里带 lspmux 标记） |
 | 带 `position` 的请求（仅 `html`） | 光标在 script 里去掉 `vscode-css`，在 style 里去掉 `typescript`，其余位置这两路都去掉。其它名字的上游不过滤 |
 | formatting、rangeFormatting、rename | 只发给 `servers` 里第一个声明了该能力的。HTML 因此把 `vscode-html` 放在第一位。vscode-html / vscode-css 的 `initialization.provideFormatter` 必须为 true，否则它们不声明格式化，请求会落到 typescript。typescript 打开的是切出来的 JS，整篇替换会把 HTML 缓冲区写成那份空白文档 |
-| workspace/symbol | T1：全部上游拼接。T3：tags 索引加上游 |
+| workspace/symbol | T1：全部上游拼接。T3：开了 tags 的语言把索引命中与上游拼在一起 |
 | 其它请求 | 第一个上游 |
 
 definition / hover / references 的合并键是 URI + 范围。hover 在协议里只能回一个对象：多路上游的内容用 markdown 拼在一起。`workspace/symbol` 的合并键是名字 + URI + 行。补全 `isIncomplete` 取或。
 
 ## tags 什么时候出结果
 
-T3。tags 是补位，不跟语义结果并成一次跳转。同名符号会有一堆命中，ctags 没有类型作用域，并进去会让一次跳转同时出现精确位置和一堆同名定义。
+T3。tags 是和上游并列的源，不是补位。某 `languageId` 是否查索引只看上一节的开关，不看上游有没有返回。
 
-| 方法 | 规则 |
-|---|---|
-| definition | 用上游位置。上游全空、报错、超时，或该语言没有上游时，改用 tags。只返回一路 |
-| hover | 用上游内容。上游全空时，用 tags 的 kind 和 signature |
-| documentSymbol | 见上一节。tags 这一路是扁平的 `SymbolInformation` |
-| workspace/symbol | 先取 tags 里对得上查询串的项，再把上游在 `symbol_timeout` 内返回的、合并键没见过的项接在后面。超时就带着已经拿到的结果返回 |
-| references、formatting、rename、codeAction、诊断 | 只有上游。没有上游就空 |
-| completion | 只走上游（T1 已做）。不并 tags |
+| 方法 | 只 LSP | 只 tags | 两个都开 |
+|---|---|---|---|
+| definition、hover | 上游，合并去重 | 索引 | 上游结果和 tags 命中并在一起，按 URI+范围去重 |
+| documentSymbol | 上游（有层级优先） | 扁平 `SymbolInformation` | 上游非空则保留其形状，再接索引里合并键没见过的项 |
+| workspace/symbol | 上游拼接 | 索引里对得上查询串的项 | 先上游（`symbol_timeout` 内），再接索引里没见过的项 |
+| references、formatting、rename、codeAction、诊断 | 上游；没有上游就空 | 空 | 只有上游 |
+| completion | 上游（T1 已做） | 空 | 不并 tags |
+
+两个都开时 definition 会同时出现语义位置和同名 tags 命中，ctags 没有类型作用域。这是开关语义的代价，由编辑器列出 `Location[]`（peek 的数据）。不要改回「上游非空就丢掉 tags」。
 
 tags 的位置经常只有行号和 ex pattern。列号在那一行里再搜符号；pattern 行则先在文件里找回那一行。找不到列时用 0。
-
-一次 definition 命中多个 tags 项时，全部作为 `Location[]` 返回，由编辑器列出来。这就是 peek 的数据来源。
 
 ## 索引
 
@@ -156,9 +160,9 @@ T4。注册表随程序走。第一版包名：`clangd`、`pyright`、`typescrip
 - 配置：内置 HTML 默认 + 用户 TOML + 可选工作区覆盖。
 - 假上游测试；Emacs HTML 条目优先 lspmux。
 
-不做：tags、install、懒启动、peek 界面、自定义 LSP 方法。
+不做：tags、install、peek 界面、自定义 LSP 方法。
 
-citre 可以从跳转链里拿掉的条件仍是 T3 的事。补全在 T1 已走上游，citre 的补全源可以留着当并集。
+T3 做完后，跳转不必再靠 citre 抢 `eglot-xref-backend`：eglot 只连 lspmux，mux 按语言把 LSP 和/或 tags 并进同一条 definition。补全仍不并 tags，citre 的补全源可以留着。
 
 ## 实现之后怎么接 Emacs
 
