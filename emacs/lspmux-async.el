@@ -387,13 +387,16 @@
         (insert (or (plist-get item :insertText) (plist-get item :label) "")))
     (lspmux-async--insert-lsp item start)))
 
-(defun lspmux-async--edit-bounds (beg end prefix-start)
-  "textEdit 没盖到光标时，把已经打出的前缀算进删除范围。
-零宽范围落在词首时，直接插入会得到 hello|hello。"
-  (when (and prefix-start (< end (point)) (<= prefix-start (point)))
-    (setq beg (min beg prefix-start)
-          end (point)))
-  (cons beg end))
+(defun lspmux-async--edit-range (edit)
+  (and (listp edit)
+       (or (plist-get edit :range)
+           (plist-get edit :replace)
+           (plist-get edit :insert))))
+
+(defun lspmux-async--covers-prefix-p (text prefix)
+  "TEXT 已经含当前前缀时，应按整词替换，不能再插一遍。"
+  (and (stringp text) (stringp prefix) (not (string-empty-p prefix))
+       (string-prefix-p prefix text t)))
 
 (defun lspmux-async--insert-lsp (item start)
   (let* ((fmt (plist-get item :insertTextFormat))
@@ -401,14 +404,23 @@
          (text (or (and (listp edit) (plist-get edit :newText))
                    (plist-get item :insertText)
                    (plist-get item :label)
-                   "")))
-    (if (and (listp edit) (plist-get edit :range))
-        (pcase-let* ((`(,beg . ,end) (eglot-range-region (plist-get edit :range)))
-                     (`(,beg . ,end) (lspmux-async--edit-bounds beg end start)))
-          (delete-region beg end)
-          (goto-char beg))
-      (when (and start (<= start (point)))
-        (delete-region start (point))))
+                   ""))
+         (prefix (and start (<= start (point))
+                      (buffer-substring-no-properties start (point))))
+         (range (lspmux-async--edit-range edit)))
+    ;; 零宽 textEdit 可能在词首，也可能在光标处；newText 仍是整词。
+    ;; 范围是请求发出时的位置，接受前又打了几个字母就会对不上。
+    (cond
+     ((lspmux-async--covers-prefix-p text prefix)
+      (delete-region start (point)))
+     (range
+      (pcase-let ((`(,beg . ,end) (eglot-range-region range)))
+        (when (< end (point))
+          (setq end (point)))
+        (delete-region beg end)
+        (goto-char beg)))
+     ((and start (<= start (point)))
+      (delete-region start (point))))
     (if (and (eql fmt 2) (require 'yasnippet nil t))
         (progn
           (unless yas-minor-mode (yas-minor-mode 1))
