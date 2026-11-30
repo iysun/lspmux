@@ -59,6 +59,11 @@ id = "sh"
 servers = []
 format = ["shfmt"]
 
+# 补全和跳转走 jdtls；tags 仍开着（省略即 true）。
+[[language]]
+id = "java"
+servers = ["jdtls"]
+
 [[server]]
 name = "clangd"
 argv = ["clangd"]
@@ -90,3 +95,7 @@ argv = ["gopls"]
 [[server]]
 name = "rust-analyzer"
 argv = ["rust-analyzer"]
+
+[[server]]
+name = "jdtls"
+argv = ["jdtls"]

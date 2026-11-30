@@ -255,6 +255,8 @@ mod tests {
             Some(vec!["shfmt".into()])
         );
         assert!(cfg.servers_for("shellscript").is_empty());
+        assert_eq!(cfg.servers_for("java")[0].name, "jdtls");
+        assert!(cfg.tags_enabled_for("java"));
     }
 
     #[test]
