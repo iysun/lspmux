@@ -174,6 +174,29 @@
   (let ((v (face-attribute face attr nil t)))
     (if (or (null v) (eq v 'unspecified)) nil v)))
 
+(defconst lspmux-async--label-max 32)
+(defconst lspmux-async--note-max 24)
+
+(defun lspmux-async--one-line (text)
+  (replace-regexp-in-string "[\n\r\t]+" " " (or text "")))
+
+(defun lspmux-async--display-label (label)
+  "jdtls 把包名接在 ` - ' 后面，菜单里只留符号名。"
+  (setq label (lspmux-async--one-line label))
+  (if (string-match "\\`\\(.*?\\) - [A-Za-z0-9_$]+\\(?:\\.[A-Za-z0-9_$]+\\)+\\'" label)
+      (match-string 1 label)
+    label))
+
+(defun lspmux-async--short-detail (text)
+  "全限定名只留最后两段。其它过长文本从末尾截掉。"
+  (setq text (lspmux-async--one-line text))
+  (cond
+   ((and (string-match "\\`[A-Za-z0-9_$.]+\\'" text)
+         (>= (cl-count ?. text) 2))
+    (mapconcat #'identity (last (split-string text "\\." t) 2) "."))
+   ((<= (string-width text) lspmux-async--note-max) text)
+   (t (concat (truncate-string-to-width text (1- lspmux-async--note-max)) "…"))))
+
 (defun lspmux-async--note (item)
   "右侧注释：详情优先，否则用补全种类。"
   (let* ((details (plist-get item :labelDetails))
@@ -185,9 +208,10 @@
          (name (and (integerp kind)
                     (< kind (length lspmux-async--kind-names))
                     (aref lspmux-async--kind-names kind))))
-    (cond ((and (stringp detail) (not (string-empty-p detail))) detail)
-          ((stringp name) name)
-          (t ""))))
+    (lspmux-async--short-detail
+     (cond ((and (stringp detail) (not (string-empty-p detail))) detail)
+           ((stringp name) name)
+           (t "")))))
 
 (defun lspmux-async--pad (text width)
   (let ((shown (truncate-string-to-width text width 0 ?\s)))
@@ -213,7 +237,7 @@
     (concat icon (make-string (max 0 (- 2 (string-width icon))) ?\s))))
 
 (defun lspmux-async--line (item prefix current label-w note-w thumb)
-  (let* ((label (or (plist-get item :label) ""))
+  (let* ((label (lspmux-async--display-label (or (plist-get item :label) "")))
          (hit (let ((n (min (length prefix) (length label)))
                     (i 0))
                 (while (and (< i n)
@@ -257,12 +281,16 @@
                        (round (* (- vis thumb-h)
                                  (/ (float start) (max 1 (- n vis)))))))
            (prefix (lspmux-async--prefix))
-           (label-w (min 48 (apply #'max 1 (mapcar (lambda (it)
-                                                     (string-width (or (plist-get it :label) "")))
-                                                   window))))
-           (note-w (min 36 (apply #'max 0 (mapcar (lambda (it)
-                                                    (string-width (lspmux-async--note it)))
-                                                  window))))
+           (label-w (min lspmux-async--label-max
+                          (apply #'max 1 (mapcar (lambda (it)
+                                                   (string-width
+                                                    (lspmux-async--display-label
+                                                     (or (plist-get it :label) ""))))
+                                                 window))))
+           (note-w (min lspmux-async--note-max
+                        (apply #'max 0 (mapcar (lambda (it)
+                                                 (string-width (lspmux-async--note it)))
+                                               window))))
            (row 0)
            (bg (lspmux-async--color 'lspmux-async-default :background))
            (fg (lspmux-async--color 'lspmux-async-default :foreground))
@@ -270,7 +298,8 @@
                        (lspmux-async--color 'border :background))))
       (with-current-buffer (get-buffer-create lspmux-async--menu-buffer)
         (erase-buffer)
-        (setq truncate-lines t)
+        (setq truncate-lines t
+              word-wrap nil)
         (dolist (item window)
           (insert (lspmux-async--line item prefix (= (+ start row) index)
                                       label-w note-w
