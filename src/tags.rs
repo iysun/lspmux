@@ -307,7 +307,8 @@ impl Entry {
             "label": self.name,
             "kind": completion_kind(&self.kind),
             "detail": self.signature.clone().unwrap_or_else(|| self.kind.clone()),
-            "sortText": format!("~{}", self.name)
+            "sortText": format!("~{}", self.name),
+            "lspmuxSource": "ctags"
         })
     }
 }
@@ -887,6 +888,11 @@ fn fold_completion(upstream: Value, tags: &Value) -> Value {
         ),
         _ => (Vec::new(), false),
     };
+    for item in &mut items {
+        if let Some(obj) = item.as_object_mut() {
+            obj.entry("lspmuxSource").or_insert(json!("lsp"));
+        }
+    }
     let mut seen: HashSet<String> = items
         .iter()
         .filter_map(|i| i.get("label").and_then(Value::as_str).map(str::to_string))
@@ -900,13 +906,16 @@ fn fold_completion(upstream: Value, tags: &Value) -> Value {
             .unwrap_or_default(),
         _ => Vec::new(),
     };
-    for t in tag_items {
+    for mut t in tag_items {
         let label = t
             .get("label")
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
         if seen.insert(label) {
+            if let Some(obj) = t.as_object_mut() {
+                obj.insert("lspmuxSource".into(), json!("ctags"));
+            }
             items.push(t);
         }
     }
@@ -979,6 +988,8 @@ mod tests {
             .map(|i| i["label"].as_str().unwrap())
             .collect();
         assert_eq!(labels, ["foo", "foobar"]);
+        assert_eq!(merged["items"][0]["lspmuxSource"], "lsp");
+        assert_eq!(merged["items"][1]["lspmuxSource"], "ctags");
     }
 
     #[test]

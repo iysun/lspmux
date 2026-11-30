@@ -35,6 +35,16 @@
     (t :background "gray"))
   "滚动条。"
   :group 'lspmux-async)
+(defface lspmux-async-source-lsp
+  '((t :inherit font-lock-function-name-face))
+  "LSP 来源图标。"
+  :group 'lspmux-async)
+(defface lspmux-async-source-tags
+  '((t :inherit font-lock-constant-face))
+  "ctags 来源图标。"
+  :group 'lspmux-async)
+(declare-function nerd-icons-codicon "nerd-icons")
+(declare-function nerd-icons-octicon "nerd-icons")
 (defconst lspmux-async--kind-names
   [nil "Text" "Method" "Function" "Constructor" "Field" "Variable"
        "Class" "Interface" "Module" "Property" "Unit" "Value" "Enum"
@@ -183,6 +193,25 @@
   (let ((shown (truncate-string-to-width text width 0 ?\s)))
     (concat shown (make-string (max 0 (- width (string-width shown))) ?\s))))
 
+(defun lspmux-async--glyph (which face fallback)
+  "WHICH 的 nerd 图标。没有 nerd-icons 时用 FALLBACK。"
+  (or (and (require 'nerd-icons nil t)
+           (condition-case nil
+               (pcase which
+                 ('lsp (nerd-icons-codicon "nf-cod-server" :face face))
+                 ('ctags (nerd-icons-octicon "nf-oct-tag" :face face)))
+             (error nil)))
+      (propertize fallback 'face face)))
+
+(defun lspmux-async--source-mark (item)
+  "名字前的来源图标。本地词留白，避免被画成 LSP。"
+  (let ((icon (cond
+               ((plist-get item :lspmux-async-local) " ")
+               ((equal (plist-get item :lspmuxSource) "ctags")
+                (lspmux-async--glyph 'ctags 'lspmux-async-source-tags "○"))
+               (t (lspmux-async--glyph 'lsp 'lspmux-async-source-lsp "●")))))
+    (concat icon (make-string (max 0 (- 2 (string-width icon))) ?\s))))
+
 (defun lspmux-async--line (item prefix current label-w note-w thumb)
   (let* ((label (or (plist-get item :label) ""))
          (hit (let ((n (min (length prefix) (length label)))
@@ -195,7 +224,7 @@
          (body (concat (propertize (substring label 0 hit)
                                    'face 'completions-common-part)
                        (substring label hit)))
-         (line (concat " "
+         (line (concat (lspmux-async--source-mark item)
                        (lspmux-async--pad body label-w)
                        (if (> note-w 0)
                            (concat "  "

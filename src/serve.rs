@@ -251,6 +251,7 @@ impl Session {
                     } else {
                         params.as_object_mut().map(|o| o.remove("data"));
                     }
+                    strip_editor_marker(&mut params);
                     self.dispatch(id, method, params, vec![server], None);
                     return;
                 }
@@ -1060,6 +1061,7 @@ impl Session {
         } else {
             item["data"] = orig;
         }
+        strip_editor_marker(&mut item);
         self.begin_async(
             AsyncKind::Resolve,
             tick,
@@ -1354,6 +1356,10 @@ fn lsp_position_params(params: &Value) -> Value {
         "textDocument": { "uri": uri },
         "position": position,
     })
+}
+
+fn strip_editor_marker(item: &mut Value) {
+    item.as_object_mut().map(|o| o.remove("lspmuxSource"));
 }
 
 fn filter_prefix(payload: &mut Value, prefix: &str) {

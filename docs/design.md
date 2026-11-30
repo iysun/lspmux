@@ -1,267 +1,191 @@
 # 设计
 
-lspmux 是一个进程，对编辑器扮演单个语言服务器，对上游扮演客户端。实现语言是 **Rust**。
+lspmux 是一个进程。对编辑器它是单个 stdio 语言服务器，对上游它是客户端。实现语言是 Rust。
 
-当前落地的是 **T1：LSP 聚合**（替换 rass）。tags 与 install 仍是规格，代码未做。
+编辑器（现在是 Emacs eglot）一个 buffer 只能挂一个 server。lspmux 占住这一条连接，按 `languageId` 懒启动零个或多个上游，把结果合并后再交回编辑器。符号索引和 argv 格式化是另外两路来源，和上游并列，不靠再起一个语言服务器。
 
-编辑器只保留一条 stdio。stdout 上只有 LSP 消息（`Content-Length` 帧）。lspmux 自己的日志和上游的 stderr 都走 lspmux 的 stderr，不进 stdout。
+本文只写**现在的行为**。配置怎么写见 [README.md](../README.md)。需求编号见 [requirements.md](./requirements.md)。还没做的见 [TASKS.md](../TASKS.md)。
+
+stdout 上只有 LSP 的 `Content-Length` 帧。自身日志和上游的 stderr 都走 lspmux 的 stderr。
 
 ```mermaid
 flowchart LR
   editor["编辑器"] <-->|stdio| mux["lspmux"]
   mux --> up["上游语言服务器"]
-  mux --> tags["落盘符号索引（T3）"]
-  mux --> fmt["PATH formatter（stdin/stdout）"]
-  mux --> pkg["安装目录里的可执行文件（T4）"]
+  mux --> tags["符号索引"]
+  mux --> fmt["format argv"]
 ```
 
-## 要解决的事
+## 现在做什么
 
-Emacs 的 eglot 一个 buffer 只能连一个 server。现在的配置因此拆成三截：
+- 按配置拉起上游，转发 LSP，多路结果按下面的表合并。某 `languageId` 第一次用到才启动。
+- `html` 固定三路上游，并把 `<script>` / `<style>` 切成独立文档。
+- 进程内符号索引（Universal Ctags 只在建索引和增量时调用）。和上游同时开，不是上游空了才顶上。
+- `format` argv：stdin 进全文，stdout 出结果。配了就盖过该语言上游自己的格式化。
+- 两条补全/跳转链路都在：标准请求-应答，以及 `lspmux/*` 通知。Emacs 菜单走通知，避免在主线程上等待。
+- Windows 上把 argv 收成 `CreateProcess` 能启动的程序（PATHEXT、shebang）。Linux 交给内核。
 
-- HTML 用 rass 把 vscode-html、vscode-css、typescript-language-server 收成一个进程。
-- C/C++、Python、JS/TS 各挂各的 server。没有覆盖到的跳转/补全靠 citre 查 tags。eglot 会把头插 `eglot-xref-backend`，tags 还得在 hook 里抢回优先级。T3 把这一截收进 mux，卸掉 citre。
-- server 二进制来自 scoop、pip、npm。rass 用 `CreateProcess` 拉子进程，解析不了 npm 的 `.cmd` 壳，HTML 预设才套了 `cmd /c`。
+## 不做什么
 
-lspmux 把这三截收进同一个程序：转发、tags 源、安装。T1 只做转发。Neovim 的 mason 只对应第三截；这里的安装是子命令，下载进自有目录，转发时用登记好的 argv，不靠 `PATH`。
-
-## 边界
-
-lspmux 接管：
-
-- 按配置拉起零个或多个上游，转发 LSP（按 `languageId` 第一次用到再启动）。
-- 维护一份落盘的符号索引，查询时加载到内存，作为和上游并列的源（T3），不是语义空了才顶上。
-- 按 `[[language]].format` 跑 PATH 上的 stdin/stdout 工具；配了就盖过上游自带的格式化（替换 Emacs apheleia）。
-- 安装并记录第一版那几个 server 的启动 argv（T4）。
-
-编辑器继续做：
-
-- 选择哪个 buffer 连接 lspmux（eglot 的 `eglot-server-programs`）。
-- 跳转 UI。definition 的位置列表由 Emacs 客户端在 `lspmux/definitionResult` 里跳转（`gd` / `M-.`）。多条用 `completing-read`，不再用 `citre-peek`，也不交给 xref。
-
-Universal Ctags 是本机依赖，只在建索引 / 增量更新时调用。install 子命令不负责装 ctags。查询路径不调用 `ctags` 或 `readtags`。
-
-## 命令
-
-| 命令 | 作用 | 何时有 |
-|---|---|---|
-| `lspmux`、`lspmux serve` | 语言服务器，stdio。eglot 直接把这个 argv 配进 `eglot-server-programs` | T1 |
-| `lspmux install [name...]` | 把注册表里的包装进安装目录 | T4 |
-
-`serve` 不负责下载。二进制不在时，这一路上游视为没有；该语言若开了 tags，索引这一路照常。缺失写到 stderr。
+- `lspmux install`。上游由 PATH 或绝对路径拉起，本程序不下载。
+- 画菜单、行内灰字、peek 窗口。界面在编辑器。
+- 动态注册上游在 initialize 之后才声明的能力。
+- 在项目仓库里写或读 `tags` 文件。没有 `lspmux tags` 子命令。
+- 多个 formatting 或 rename 上游。这两类只走列表里的第一个。
+- Copilot / TabNine 一类非 LSP 补全。
 
 ## 配置
 
-两份 TOML，字段相同。用户配置是主体；工作区根如果有 `lspmux.toml`，按 `languageId` 覆盖 `servers` 和 `tags`。没有用户文件时用内置语言表（C/Python/JS/HTML/CSS/Go/Rust 的 PATH argv）。
+四层，后面的盖过前面的：
 
-用户配置与安装目录：
+1. 编译进二进制的 `lspmux.default.toml`
+2. `--config` / `LSPMUX_CONFIG`，否则是用户配置（Linux `$XDG_CONFIG_HOME/lspmux/config.toml`，缺省 `~/.config/lspmux/config.toml`；Windows `%AppData%\lspmux\config\config.toml`）
+3. 编辑器 `initialize` 的 `initializationOptions.config`（JSON，字段与 toml 相同）
+4. 工作区根的 `lspmux.toml`
 
-- Windows：`%AppData%\lspmux\config\config.toml`，包放在 `%AppData%\lspmux\pkg\<name>\<version>\`
-- 其它：`$XDG_CONFIG_HOME/lspmux`（缺省 `~/.config/lspmux`），包放在同目录的 `pkg/`
+同名 `[[server]]` 整段替换，只改 `initialization` 时必须把 `argv` 一起写上。`[[language]]` 只替换出现了的字段：没写 `servers` 就不改服务器列表，没写 `format` 就不改格式化。
 
-```toml
-# languageId 与 LSP textDocument.languageId 一致，不写编辑器的 mode 名。
-[[language]]
-id = "c"
-servers = ["clangd"]
-tags = true            # 默认 true：LSP 和 tags 一起
+| 字段 | 含义 |
+|---|---|
+| `servers` 省略 | 叠配置时不改这一项。内置表里每个语言都写了 |
+| `servers = []` | 不拉 LSP |
+| `servers = ["名", ...]` | 这些名字对应 `[[server]]`。一个语言多条就是 HTML 那种聚合 |
+| `tags` 省略 | 该语言在表里则视为 `true` |
+| `tags = false` | 不查索引 |
+| `format` 省略 | 不改；内置表里都没配 |
+| `format = []` | 关掉 argv 格式化 |
+| `format = ["shfmt", ...]` | 非空则 formatting 走这个 argv |
+| 表里没有的 `languageId` | 不拉上游，不查索引，不跑 formatter |
+| `[ctags].enable = false` | 总闸，所有语言都不读索引 |
+| `[ctags].autoIndex` | 默认关。为真时 `didOpen` 建索引 |
 
-[[language]]
-id = "python"
-servers = ["pyright"]
-tags = false           # 只要 LSP
+`initializationOptions.autoIndex` 与 `.config` 只给 mux。转给上游的 `initialize` 会删掉这两项。
 
-[[language]]
-id = "makefile"
-servers = []
-tags = true            # 只要 tags
+内置表是一对一的 PATH argv，外加 `html` 三路（`vscode-html`、`vscode-css`、`typescript`，前两个带 `provideFormatter`）。没有 Java，也没有「只格式化、不拉服务器」的语言。含本机绝对路径的 argv（例如 jdtls 的 `--java-executable`）放用户配置，不要写进内置表，也不要在更靠后的一层再传同名 `server`。
 
-[[language]]
-id = "shellscript"
-servers = []
-format = ["shfmt"]     # 配了就盖过 LSP 自带格式化；stdin/stdout
+`[[server]].initialization` 合并进该上游自己的 `initializationOptions`。
 
-[[server]]
-name = "clangd"
-argv = ["clangd"]
+## 启动进程
 
-[ctags]
-enable = true          # 总闸。false 时所有 language 都不读索引
-symbol_timeout = "300ms"
-```
+`argv[0]` 是程序名，其余原样传给它。只搜 `PATH`，不搜当前目录，避免工程根里的同名 `.bat` 抢先运行。
 
-每个 `[[language]]` 三路独立：`servers` 空 = 不拉 LSP；`tags = false` 或不在表里 = 不查索引；`format` 省略或 `[]` = 没有 argv 格式化。省略 `tags` 等于 `true`。未出现在表里的 `languageId` 没有上游，也不查 tags、不跑 formatter。`[ctags].enable = false` 盖过所有 `tags = true`。
+Linux：内核执行。脚本有执行位和 shebang 即可。
 
-`format` 不是 LSP 上游：mux 把文档全文写进 stdin，读 stdout 当新文本，回一条覆盖全文件的 `TextEdit`（`rangeFormatting` 同样整篇替换，不切片段）。argv 里的 `$FILE` 换成文档路径；工作目录是文件所在目录（prettier / shfmt 的配置文件靠这个）。缺二进制或非 0 退出回错误，不装成空编辑。**配了非空 `format` 就盖过上游的 formatting**（typescript-language-server / vscode-html 仍做跳转和诊断，但 `SPC f` 走 prettier / oxfmt / shfmt）。未配才走 `servers` 里第一个声明了 `documentFormattingProvider` 的。overlay 只写 `format` 时不要改 `servers`。
+Windows 上 `CreateProcess` 不查 `PATHEXT`，也不认 shebang。拉起前先收成可执行文件：
 
-用户配置示例（不进内置表，本机没有 prettier 时不要写）：
+1. 每个 `PATH` 目录里先找同名文件（没有额外扩展名）。找到就用它。
+2. 没有同名文件时，再按 `PATHEXT` 补扩展名。只认 `.com`、`.exe`、`.bat`、`.cmd`。`.js`、`.ps1`、`.vbs` 跳过。
 
-```toml
-[[language]]
-id = "javascript"
-format = ["prettier", "--stdin-filepath", "$FILE"]
+| 找到的文件 | 怎么拉 |
+|---|---|
+| `.exe`、`.com` | 直接 `CreateProcess` |
+| `.bat`、`.cmd` | 绝对路径交给 Rust `Command`，由标准库转成 `cmd.exe` 并转义。转义不了就失败 |
+| 无扩展名，第一行是 `#!` | 改去启动解释器，脚本路径作为参数。`#!/usr/bin/env python3` 找不到 `python3` 时退回 `python`。`#!/usr/bin/env -S` 不支持。解释器链最多两层 |
+| argv 里写了 `/` 或 `\` | 不搜 `PATH`。无扩展名时仍会试可启动的后缀 |
 
-[[language]]
-id = "typescript"
-format = ["prettier", "--stdin-filepath", "$FILE"]
+子进程带 `CREATE_NO_WINDOW`。
 
-[[language]]
-id = "html"
-format = ["prettier", "--stdin-filepath", "$FILE"]
-```
+因此 npm 全局命令写成裸名字即可：Windows 上通常只有 `.cmd`，第二步会找到它。`jdtls.bat` 末尾有 `pause`，同名无扩展名脚本优先，不会去跑这个 bat。
 
-`oxfmt --stdin-filepath $FILE` 同理。eslint 是 linter，`--fix --stdin` 能塞进这条 argv，但不是这个模型的首选。
-
-T1 的 `servers` 是上面 `[[server]]` 的 `name`，argv 直接拉起。T4 起名字才指向注册表包；未展开的绝对路径规则不变。一个 `languageId` 下列出多个，就是现在 rass 聚合 HTML 的那种接法。`symbol_timeout` 只限制向上游要 `workspace/symbol` 时等多久（T3）。
+格式化和索引要把 `file://` URI 收成路径。Windows 上 `file:///D:/a.sh` 去掉 scheme 后是 `/D:/a.sh`，不能当工作目录；盘符前的斜杠会去掉，`%20` 一类会解开。
 
 ## 生命周期
 
-`initialize` 里拿到 `workspaceFolders`（没有则用 `rootUri`），叠工作区配置，立刻用合成能力应答编辑器。某 `languageId` 第一次 `didOpen`（或带该文档的请求）时才拉起对应上游，把存下的 `initialize` 转给它们；拉起失败或超时则丢掉这一路。
+`initialize` 叠完配置后立刻用合成能力应答编辑器，不等上游。合成能力含 completion 的 triggerCharacters。上游的真实能力只用于内部路由。
 
-对编辑器使用 Incremental，自己留着文档文本。每个上游在它自己的 `initialize` 里协商同步方式，lspmux 把增量翻译成那个上游要的形态。
+某 `languageId` 第一次 `didOpen` 或第一次带该文档的请求时才拉上游，把存下的 `initialize` 转过去。拉起失败的那一路跳过，写 stderr，其余继续。上游 `initialize` 超过 15 秒还没回来就丢掉这一路，积压的请求继续。
 
-`didOpen` / `didChange` / `didClose` / `didSave` 发给该 `languageId` 下的全部上游。stdin 关闭、或收到 `shutdown` + `exit` 时，结束全部上游再退出。
+对编辑器声明增量同步，自己留着文档全文。每个上游按其协商结果收 Full 或 Incremental。`didOpen` / `didChange` / `didClose` / `didSave` 发给该语言的全部上游。stdin 关闭，或 `shutdown` 之后的 `exit`，结束全部上游再退出。
 
-`html` 会切分，和 vscode-html 的嵌入文档一样：`<script>`（含 `type="module"`）收成 JavaScript 发给 typescript，`<style>` 收成 CSS 发给 vscode-css，区域外换成空格、换行保留，所以行列号不用换算。vscode-html 仍收到整份 HTML。`application/json` 这类 script 不切进 JavaScript。光标在 script 里的请求只问 typescript 和 vscode-html，在 style 里只问 vscode-css 和 vscode-html，其余只问 vscode-html。同一 URI 上多个上游的 `publishDiagnostics` 合并成一次再给编辑器，避免后到的空列表把先到的错误清掉。
-
-诊断只来自上游的 `textDocument/publishDiagnostics`。同一 URI 先按上游合并再转给编辑器；`source` 若空则填上游的名字。tags 不产生诊断。转给上游的 `initialize` 去掉编辑器的 `textDocument.diagnostic`：lspmux 不向编辑器公布 `diagnosticProvider`，编辑器不会 pull。上游若看到这项，会改发 `workspace/diagnostic/refresh` 而不再推送，eglot 没有这个请求的处理，打开文件之后的新错误就不再出现。
-
-取消（`$/cancelRequest`）只转给已经收到原请求的上游。进度 token 在 lspmux 里加包名前缀再转给编辑器，避免两个上游撞 token。
-
-对编辑器的能力是合成的（含 completion triggerCharacters）；上游真实能力只用于内部路由。动态注册补未知能力仍未做。
-
-转给上游的 `initialize` 固定带上 `completionItem.snippetSupport`。vscode-html 没有这项就不声明 `completionProvider`，补全请求会被按能力滤掉。编辑器自己的 initialize 没声明 snippet 支持时，回给它的补全项（含 `completionItem/resolve`）把 `insertTextFormat: 2` 收成纯文本：`$n` / `${n}` 去掉，`${n:default}` 留下 default，`${n|a,b|}` 取第一项，然后把 format 改成 `1`。编辑器声明了支持则原样转发。
+转给上游的 `initialize` 固定声明 `completionItem.snippetSupport`（vscode-html 没有这项就不公布补全）。编辑器自己没声明 snippet 时，回给它的补全项把 `insertTextFormat: 2` 收成纯文本。声明了则原样转发。`lspmux/*` 那条链路视为编辑器会展开 snippet，不收成纯文本。
 
 ## 多个上游怎么发
 
-同一个 `languageId` 挂了多个上游时：
-
 | 方法 | 发给谁 |
 |---|---|
-| 文档同步 | 全部。`html` 时 `vscode-html` 收原文；名为 `vscode-css` 的上游收 `<style>` 切出来的 `css`；名为 `typescript` 的上游收 `<script>` 切出来的 `javascript`。区域外是空格，换行保留。这两路的 `didChange` 改成整篇替换 |
-| definition、hover、references、documentHighlight、typeDefinition、implementation、declaration | 全部（声明了对应 capability 的），结果合并去重 |
-| documentSymbol | 全部上游。有层级的结果优先于扁平 `SymbolInformation`。T3 若该语言开了 tags，再并上索引里的扁平项 |
+| 文档同步 | 该语言的全部上游。`html` 见下一节 |
+| definition、hover、references、documentHighlight、typeDefinition、implementation、declaration | 声明了对应能力的全部上游，结果合并 |
+| documentSymbol | 全部上游。有层级的结果优先于扁平项。该语言开了 tags 再并上索引 |
 | codeAction、completion | 全部，列表接在一起 |
-| completionItem/resolve、codeAction/resolve | 只发给产生该 item 的上游（item.`data` 里带 lspmux 标记） |
-| 带 `position` 的请求（仅 `html`） | 光标在 script 里去掉 `vscode-css`，在 style 里去掉 `typescript`，其余位置这两路都去掉。其它名字的上游不过滤 |
-| formatting、rangeFormatting | 该语言配了 `format` 则跑 argv，不发给上游。未配才发给 `servers` 里第一个声明了该能力的。HTML 未配 formatter 时因此要把 `vscode-html` 放在第一位，且 `provideFormatter = true`，否则会落到 typescript，整篇替换会把 HTML 写成切出来的空白文档 |
+| completionItem/resolve、codeAction/resolve | 只发给产生该 item 的上游。`data` 里有 mux 标记，发出去之前剥掉 |
+| formatting、rangeFormatting | 该语言 `format` 非空则跑 argv，不发给上游。否则发给 `servers` 里第一个声明了该能力的 |
 | rename | 只发给 `servers` 里第一个声明了该能力的 |
-| workspace/symbol | T1：全部上游拼接。T3：开了 tags 的语言把索引命中与上游拼在一起 |
+| workspace/symbol | 全部上游，再接索引里没见过的项。等上游的上限是 `symbol_timeout`（默认 300ms） |
 | 其它请求 | 第一个上游 |
 
-definition / hover / references 的合并键是 URI + 范围。hover 在协议里只能回一个对象：多路上游的内容用 markdown 拼在一起。`workspace/symbol` 的合并键是名字 + URI + 行。补全 `isIncomplete` 取或。
+definition / hover / references 按 URI + 范围去重。hover 只能回一个对象，多路内容用 markdown 拼在一起。`workspace/symbol` 按名字 + URI + 行去重。补全的 `isIncomplete` 取或。
 
-## tags 什么时候出结果
+除补全外，多上游请求的聚合上限是 3 秒，超时带着已经拿到的结果返回。
 
-T3。tags 是和上游并列的源，不是补位。某 `languageId` 是否查索引只看上一节的开关，不看上游有没有返回。
+诊断只来自上游的 `textDocument/publishDiagnostics`。同一 URI 按上游保留最近一次，合并后再转给编辑器；`source` 为空则填上游名。tags 不产生诊断。转给上游的 `initialize` 去掉编辑器的 `textDocument.diagnostic`：mux 不向编辑器公布 pull diagnostics。上游若看到这项，会改发 `workspace/diagnostic/refresh`，eglot 不处理，打开文件之后的新错误就不再出现。
 
-| 方法 | 只 LSP | 只 tags | 两个都开 |
-|---|---|---|---|
-| definition、hover | 上游，合并去重 | 索引 | 上游与 tags 并在一起；definition 按 URI+行去重，冲突留上游 |
-| documentSymbol | 上游（有层级优先） | 扁平 `SymbolInformation` | 上游非空则保留其形状，再接索引里合并键没见过的项 |
-| workspace/symbol | 上游拼接 | 索引里对得上查询串的项 | 先上游（`symbol_timeout` 内），再接索引里没见过的项 |
-| references、rename、codeAction、诊断 | 上游；没有上游就空 | 空 | 只有上游 |
-| formatting、rangeFormatting | 有 `format` 则 argv，否则上游；都没有则空 | `format` argv；没有则空 | 有 `format` 则 argv，否则上游 |
-| completion | 上游（T1 已做） | 索引（kind / signature 做 `detail`） | 上游与 tags 拼接，tags 项 `label` 去重后接在后面 |
+`$/cancelRequest` 只发给已经收到原请求的上游。进度 token 加上游名前缀再给编辑器，避免两路撞 token。
 
-两个都开时 **按 URI+行去重，冲突留上游的精确位置**，丢掉 tags 那条。tags 独有的符号（上游没报到的文件/名字）仍然留下。这不是「上游非空就丢掉全部 tags」，也不是把列号为 0 的 tags 命中和 LSP 的精确 range 当成两条。剩余多于一条时由编辑器列出 `Location[]`（peek 的数据）。
+## HTML
 
-tags 的位置经常只有行号和 ex pattern。列号在那一行里再搜符号；pattern 行则先在文件里找回那一行。找不到列时用 0。
+`languageId` 为 `html` 时：
 
-## 索引
+- `vscode-html` 收整篇原文。
+- 名为 `typescript` 的上游收 `<script>` 切出来的 JavaScript。认无 type、`module`、`javascript`、`ecmascript`、`babel`。`application/json` 不切。
+- 名为 `vscode-css` 的上游收 `<style>` 切出来的 CSS。
+- 区域外换成空格，换行保留，URI 和行列号不用换算。这两路的 `didChange` 是整篇替换。
 
-T3。tags 是 **进程内引擎**，不是再拉一个 `ctags-lsp` 子进程。
+带 `position` 的请求：光标在 script 里去掉 `vscode-css`，在 style 里去掉 `typescript`，其余位置这两路都去掉。其它名字的上游不过滤。
 
-对标 CLion / IntelliJ 的 stub index：**磁盘是权威缓存，内存是查询热路径**。不是 ctags-lsp 那种每次启动对工作区全量扫一遍只放 RAM。eglot 每个项目起一个 lspmux，全量扫会把打开项目变慢，重启也白干。
+`vscode-html` 不设 `provideFormatter` 时不声明格式化，请求会落到列表里后面的 typescript。typescript 打开的是切出来的 JS，整篇替换会把 HTML 写成那份文档。所以内置把 `provideFormatter` 打开，并且 formatting 在未配 `format` 时走第一个声明了该能力的上游。
 
-索引范围跟 eglot 的 workspace 走（`workspaceFolders` / `rootUri`），不是「Emacs 启动时的当前目录」。本机 `project.el` 默认是 **git 根**：`~/work/projects` 下每个仓各自一个 eglot、各自一个 lspmux、各自一份缓存。不同语言的兄弟仓互不扫描、符号也不会混在一个 `main` 里。这是主路径。
+## 格式化
 
-若某个 workspace 根下面还套着多个 `.git` / `Cargo.toml` / `go.mod` / `compile_commands.json`（把整个工作目录当成一个项目打开时）：
+`format` 不是 LSP 上游。mux 把文档全文写入 stdin，读 stdout，回一条覆盖全文件的 `TextEdit`。`rangeFormatting` 同样整篇替换。argv 里的 `$FILE` 换成文档路径，工作目录是文件所在目录。10 秒没结束视为超时。缺程序、启动失败或非 0 退出回 LSP 错误，不装成空编辑。
 
-- 把这些嵌套根当成 **content root**（对标 CLion 的 module），不要对父目录整树 `ctags -R`。
-- 某个 content root 里第一次 `didOpen` 才索引它；没打开过的兄弟仓不扫。
-- 跨仓跳转只覆盖已经编入索引的那些仓。
-- **何时自动索引由编辑器决定**，mux 不认 Emacs。`initialize.initializationOptions.autoIndex`（或工作区 `lspmux.toml` 的 `[ctags] autoIndex`）为真才在 didOpen 时建索引；否则只加载已有缓存。手动：请求 `lspmux/index`（`{ "uri": "file://..." }`）。Emacs 在 `.project` / `.git` / `project-list-file` 时传 `autoIndex: true`，`SPC c` 调 `lspmux/index`。
-- **库 / SDK 不当自动索引的 content root**（对标 CLion 的 External Libraries）：工具链 sysroot + 依赖缓存布局。workspace 外的路径忽略。
+## 符号索引
 
-单仓多语言（一个 git 里既有 Rust 又有 Python）：仍是一个 mux。LSP 按 `languageId` 懒启动；tags 索引是语言无关的，ctags 一次扫这个仓。
+进程内引擎，不拉 `ctags-lsp`。磁盘上的缓存是权威副本，查询走内存。
 
-落盘位置在用户缓存目录，**不进仓库**（CLion 的索引在 IDE system/index，不在项目树里）：
+范围是 `initialize` 里的 workspace（`workspaceFolders`，没有则 `rootUri`）。workspace 里再套 `.git` / `Cargo.toml` / `go.mod` / `compile_commands.json` 时，这些嵌套根是 content root：某个根里第一次需要索引才扫它，没打开过的兄弟仓不扫。工具链 sysroot 和依赖缓存不索引；workspace 外的路径忽略。单仓多语言仍是一个 mux，ctags 一次扫这个仓。
+
+落盘不进仓库：
 
 - Linux：`$XDG_CACHE_HOME/lspmux/indexes/<工作区根哈希>/`
-- Windows：`%LOCALAPPDATA%\lspmux\indexes\<哈希>\`
+- Windows：`%LOCALAPPDATA%\lspmux\indexes/<哈希>/`
 
-里面是 mux 自己的格式（JSONL 或等价），外加一份「路径 → mtime」清单。启动时读进内存，按符号名分组。清单显示某文件过期、或缓存不存在，才对该文件（或整库）跑 Universal Ctags（`--output-format=json`，`--fields=+nksS`），写回磁盘和内存。
+启动时读进内存。清单显示某文件过期，或缓存不存在，才对它跑 Universal Ctags（JSON 输出）。`didSave` 只更新该文件。查询不调用 `ctags` 或 `readtags`。
 
-`didSave`：只对该文件跑 ctags，替换内存和磁盘里属于它的项。
+自动索引默认关。`initializationOptions.autoIndex` 或工作区 `[ctags] autoIndex` 为真时，`didOpen` 建索引。手动请求是 `lspmux/index`，参数 `{ "uri": "file://..." }`。
 
-**不在项目仓库写 `tags` 文件**，也没有 `lspmux tags` 子命令。传统 tags 是 citre / Vim 的产物，mux 不生成、不读取。
+| 方法 | 只上游 | 只索引 | 两个都开 |
+|---|---|---|---|
+| definition、hover | 上游 | 索引 | 并在一起。definition 按 URI+行去重，冲突留上游 |
+| documentSymbol | 上游，有层级优先 | 扁平项 | 上游非空则保留其形状，再接索引里没见过的项 |
+| workspace/symbol | 上游 | 对得上查询串的项 | 先上游，再接没见过的项 |
+| completion | 上游 | 索引项接在后面，按 label 去重 | 同左 |
+| references、rename、codeAction、诊断 | 上游；没有就空 | 空 | 只有上游 |
+| formatting | 有 `format` 走 argv，否则上游 | 同左 | 同左 |
 
-查询不调用 `ctags` / `readtags`。
+索引经常只有行号。列号在那一行里再搜符号名；找不到就用 0。
 
-## 安装
+## 异步通知
 
-T4。注册表随程序走。第一版包名：`clangd`、`pyright`、`typescript`、`vscode-html`、`vscode-css`（后两个共用一份 npm 包）。argv 是绝对路径，npm 包走 `node` + 真实 `cli.js`，不经过 `.cmd`。Windows 拉起带 `CREATE_NO_WINDOW`。
-
-## T1 范围
-
-做：
-
-- `serve`：拉起配置里的上游、文档同步、上表里的转发（含 completion）、HTML 的 script/style 切分、诊断按 URI 合并后转发、取消和进度 token。
-- 配置：内置 HTML 默认 + 用户 TOML + 可选工作区覆盖。
-- 假上游测试；Emacs HTML 条目优先 lspmux。
-
-不做：install、peek 界面、自定义 LSP 方法。
-
-T3 的完成标准是 **换掉 citre**。eglot 只连 lspmux；跳转、hover、符号、补全都由 mux 的上游和/或缓存目录里的索引出。Emacs 侧卸掉 `citre` 包、xref 抢优先级、`citre-completion-at-point`，以及 `SPC c` / `SPC u` / `SPC p`。跳转用已有的 `gd` / `M-.`（xref）；多条时出 *xref*，不再单独做 peek。本机不再需要 `readtags`；`ctags` 只在建索引和增量时用，输出进缓存目录，不进仓库。
-
-## 实现之后怎么接 Emacs
-
-改 `user-lisp/init-lsp.el` 的 `eglot-server-programs`，所有托管 mode 只指向 `lspmux`。
-
-`languageId` 沿用 eglot 现在的映射：`html`（以及以后的 `c`、`cpp`、`python`、`javascript`、`typescript`、`typescriptreact`）。
-
-这些在 T1 只动 HTML 那一行。
-
-## Rust 的目录
-
-见 [AGENTS.md](../AGENTS.md)。帧读写、切分和合并规则用夹具测试，不启动 Emacs。上游用 `fake_upstream` 测转发。真正接 eglot 是手工冒烟：打开 HTML 时 vscode-html 收到原文，css / typescript 收到切出来的文档，`<script>` 里的未定义名字能出现在诊断里。
-
-## 已知取舍
-
-- 对编辑器的 initialize 用合成能力，上游按语言懒启动。打开 HTML 不会拉 clangd。
-- formatting：配了 `[[language]].format` 就走 argv；否则多上游时只走列表里第一个声明了该能力的。rename 仍只走第一个。`<script>` 里的名字因此不会交给 typescript 重命名。诊断、补全、跳转会问到它。
-- `workspace/symbol` 的上游部分有超时（T3 与 tags 一起收紧）；T1 用通用聚合超时（3s），超时带着已经拿到的结果返回。
-- 补全 item 的 `data` 会被包一层 lspmux 标记，好把 resolve 送回原上游。
-
-## T5 异步推送
-
-请求-应答仍在：直接发 `textDocument/completion` 的编辑器还会等到合并结果。Emacs 菜单不走那条，改发下面的通知。
-
-分工对齐 lsp-bridge：等待、合并、过滤在 lspmux 进程里；编辑器只发通知、在推送到达时画菜单。lspmux 不画界面。不做 Copilot / TabNine 那类非 LSP 后端。
-
-文档同步继续用标准通知（`didOpen` / `didChange` / `didSave` / `didClose`）。下面这些改成双向通知，编辑器不得再用会等待回应的 request：
+标准的 `textDocument/completion` 等请求仍会等到合并结果。Emacs 不走这条，改发通知：等、合并、过滤都在 lspmux 里，编辑器发完就返回，推送到达再画界面。
 
 | 编辑器 → lspmux | lspmux → 编辑器 | 载荷 |
 |---|---|---|
 | `lspmux/complete` | `lspmux/completion` | 进：`uri`、`position`、`tick`、`prefix`。出：`tick`、`isIncomplete`、`items` |
-| `lspmux/cancel` |  | `tick`。无推送 |
+| `lspmux/cancel` | | `tick`。无推送 |
 | `lspmux/hover` | `lspmux/hoverResult` | 进：`uri`、`position`、`tick`。出：`tick`、markup 或空 |
 | `lspmux/definition` | `lspmux/definitionResult` | 进：`uri`、`position`、`tick`。出：`tick`、`Location[]` |
 | `lspmux/resolve` | `lspmux/resolveResult` | 进：`tick`、`item`。出：`tick`、`item` 或空 |
 
-`tick` 是编辑器递增的整数。推送带回同一个数。编辑器丢掉与当前 `tick` 不一致的推送。
+`tick` 由编辑器递增。推送带回同一个数；对不上当前 `tick` 的推送由编辑器丢掉。
 
-补全仍按「多个上游怎么发」的表选择上游并拼接，`isIncomplete` 取或。另外：
+补全的聚合上限是 300ms。到点用已有项推送，并强制 `isIncomplete: true`。相关上游都已返回则马上推。晚到且这个 `tick` 仍是当前补全时，可以再推一次同一 `tick`。新 `tick` 或 `lspmux/cancel` 取消已经发出的旧补全，被取消的 `tick` 不再推送。推送前按 `prefix` 丢掉对不上的项；菜单打开之后的进一步收窄由编辑器对自己手里的列表做。
 
-- 聚合上限默认 **300ms**，不是通用的 3 秒。到点推送已有项，并强制 `isIncomplete: true`。相关上游都已返回则马上推。
-- 晚到的上游若该 `tick` 仍是当前补全，可以再推一次同一 `tick`，带上合并后的新列表。
-- 新 `tick` 或 `lspmux/cancel` 只取消已经发出的旧补全，规则同 `$/cancelRequest`。取消之后不再推那个 `tick`。
-- 推送前用 `prefix` 丢掉对不上的项。菜单打开后的进一步收窄由编辑器对已收到的列表做。
-- 这条链路认为编辑器支持 snippet：不把 `insertTextFormat: 2` 收成纯文本。`data` 上的 lspmux 标记保留，resolve 回原上游。
+文档同步仍是标准的 `didOpen` / `didChange` / `didSave` / `didClose`。诊断仍是合并后的 `publishDiagnostics`。
 
-hover 多路内容仍拼成一份 markup。definition 仍按 URI + 范围去重。HTML 切分在组这些请求之前完成。
+补全项带 `lspmuxSource`：`lsp` 或 `ctags`。Emacs 菜单在名字左侧画对应图标。转给上游的 resolve 会去掉这个字段。
 
-诊断继续用合并后的 `textDocument/publishDiagnostics`。编辑器在空闲时交给 flymake。
+Emacs 客户端是 [emacs/lspmux-async.el](../emacs/lspmux-async.el)。进程不画界面。
 
-Emacs 客户端是 [emacs/lspmux-async.el](../emacs/lspmux-async.el)。收到有效 `lspmux/completion` 再画菜单。`~/.emacs.d` 的 `init-lsp.el` 加载它，并让 LSP 候选不走 eglot 的 capf、corfu、completion-preview。继续输入时先收窄当前列表再发新的 `lspmux/complete`。接受 snippet 用 yasnippet。`gd` / `gh` 发 `lspmux/definition` 与 `lspmux/hover`，在对应推送里跳转或展示。进程本身不画界面。
+## 和编辑器的边界
+
+lspmux 选择上游、合并、索引、格式化。编辑器选择哪个 buffer 连上这个进程，以及怎么画菜单、怎么跳转。eglot 的 `eglot-server-programs` 只负责拉起名为 `lspmux` 的进程。
