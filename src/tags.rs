@@ -340,7 +340,8 @@ pub fn fill_column(loc: &mut Value, text: &str, name: &str) {
 }
 
 pub fn path_to_uri(path: &Path) -> String {
-    let s = path.to_string_lossy();
+    // 上游 URI 用正斜杠。留下反斜杠的话，同一行对不上，定义会多出一条。
+    let s = path.to_string_lossy().replace('\\', "/");
     if s.starts_with('/') {
         format!("file://{s}")
     } else {
@@ -702,18 +703,53 @@ pub fn fold_tags(method: &str, upstream: Value, tags: &Value) -> Value {
     }
 }
 
-fn loc_line_key(v: &Value) -> String {
-    let uri = v
+fn loc_uri(v: &Value) -> String {
+    let raw = v
         .get("uri")
         .or_else(|| v.get("targetUri"))
         .and_then(Value::as_str)
         .unwrap_or("");
-    let line = v
-        .pointer("/range/start/line")
-        .or_else(|| v.pointer("/targetSelectionRange/start/line"))
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    format!("{uri}:{line}")
+    let uri = raw.replace('\\', "/");
+    // Windows 上 `D:` 和 `d:` 是同一个文件，上游和索引经常各写一种。
+    #[cfg(windows)]
+    let uri = uri.to_ascii_lowercase();
+    uri
+}
+
+fn loc_span(v: &Value) -> Option<(u64, u64)> {
+    let mut start = None;
+    let mut end = None;
+    for (start_ptr, end_ptr) in [
+        ("/range/start/line", "/range/end/line"),
+        ("/targetRange/start/line", "/targetRange/end/line"),
+        (
+            "/targetSelectionRange/start/line",
+            "/targetSelectionRange/end/line",
+        ),
+    ] {
+        let Some(line) = v.pointer(start_ptr).and_then(Value::as_u64) else {
+            continue;
+        };
+        start = Some(start.map_or(line, |cur: u64| cur.min(line)));
+        let line_end = v.pointer(end_ptr).and_then(Value::as_u64).unwrap_or(line);
+        end = Some(end.map_or(line_end, |cur: u64| cur.max(line_end)));
+    }
+    Some((start?, end?))
+}
+
+/// 索引往往指着名字所在行，上游范围可能从属性或文档注释开始。
+/// 行号落在上游范围内，或起点只差一行，就当同一处。
+fn same_symbol(upstream: &Value, tags: &Value) -> bool {
+    if loc_uri(upstream) != loc_uri(tags) {
+        return false;
+    }
+    let Some((us, ue)) = loc_span(upstream) else {
+        return false;
+    };
+    let Some((ts, _)) = loc_span(tags) else {
+        return false;
+    };
+    (us..=ue).contains(&ts) || ts.abs_diff(us) <= 1
 }
 
 fn fold_locations(upstream: Value, tags: &Value) -> Value {
@@ -722,15 +758,25 @@ fn fold_locations(upstream: Value, tags: &Value) -> Value {
         Value::Array(a) => a,
         other => vec![other],
     };
-    let mut seen: HashSet<String> = out.iter().map(loc_line_key).collect();
+    let upstream_len = out.len();
     let extras = match tags {
         Value::Array(a) => a.clone(),
         Value::Null => Vec::new(),
         other => vec![other.clone()],
     };
     for loc in extras {
-        let key = loc_line_key(&loc);
-        if seen.insert(key) {
+        if out[..upstream_len]
+            .iter()
+            .any(|have| same_symbol(have, &loc))
+        {
+            continue;
+        }
+        let uri = loc_uri(&loc);
+        let line = loc_span(&loc).map(|(start, _)| start);
+        let dup = out[upstream_len..].iter().any(|have| {
+            loc_uri(have) == uri && loc_span(have).map(|(start, _)| start) == line
+        });
+        if !dup {
             out.push(loc);
         }
     }
@@ -974,6 +1020,49 @@ mod tests {
         assert_eq!(arr.len(), 2);
         assert_eq!(arr[0]["range"]["start"]["character"], 5);
         assert_eq!(arr[1]["uri"], "file:///b.c");
+    }
+
+    #[test]
+    fn definition_tags_inside_upstream_range_dropped() {
+        let lsp = json!([{
+            "targetUri": "file:///a.rs",
+            "targetRange": {
+                "start": {"line": 10, "character": 0},
+                "end": {"line": 40, "character": 1}
+            },
+            "targetSelectionRange": {
+                "start": {"line": 14, "character": 7},
+                "end": {"line": 14, "character": 10}
+            }
+        }]);
+        let tags = json!([{
+            "uri": "file:///a.rs",
+            "range": {"start": {"line": 12, "character": 0}, "end": {"line": 12, "character": 0}}
+        }, {
+            "uri": "file:///a.rs",
+            "range": {"start": {"line": 80, "character": 0}, "end": {"line": 80, "character": 0}}
+        }]);
+        let merged = fold_tags("textDocument/definition", lsp, &tags);
+        let arr = merged.as_array().unwrap();
+        assert_eq!(arr.len(), 2);
+        assert_eq!(arr[0]["targetSelectionRange"]["start"]["line"], 14);
+        assert_eq!(arr[1]["range"]["start"]["line"], 80);
+    }
+
+    #[test]
+    fn definition_tags_one_line_off_dropped() {
+        let lsp = json!([{
+            "uri": "file:///D:/proj/a.rs",
+            "range": {"start": {"line": 10, "character": 4}, "end": {"line": 10, "character": 7}}
+        }]);
+        let tags = json!([{
+            "uri": "file:///D:\\proj\\a.rs",
+            "range": {"start": {"line": 11, "character": 0}, "end": {"line": 11, "character": 0}}
+        }]);
+        let merged = fold_tags("textDocument/definition", lsp, &tags);
+        let arr = merged.as_array().unwrap();
+        assert_eq!(arr.len(), 1);
+        assert_eq!(arr[0]["range"]["start"]["character"], 4);
     }
 
     #[test]

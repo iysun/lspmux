@@ -36,7 +36,7 @@
 
 | ID | 级别 | 陈述 |
 |----|------|------|
-| REQ-TAGS | MUST | 进程内引擎，不拉 ctags-lsp。与上游按 `[[language]]` 独立开关，省略 `tags` 视为开。索引只在用户缓存目录，不在仓库写 `tags` 文件，也没有 `tags` 子命令。范围是 workspace；其下多个项目根按 content root 切，第一次需要时再索引。不索引工具链 sysroot 和依赖缓存。自动索引默认关，由 `initializationOptions.autoIndex`、工作区 `[ctags] autoIndex` 或请求 `lspmux/index` 打开。过期文件才跑 Universal Ctags；`didSave` 按文件增量。查询不调用 `ctags` / `readtags`。definition 按 URI+行去重并保留上游位置；hover、documentSymbol、workspace/symbol、completion 合并。诊断、references、rename、codeAction 不走索引。 |
+| REQ-TAGS | MUST | 进程内引擎，不拉 ctags-lsp。与上游按 `[[language]]` 独立开关，省略 `tags` 视为开。索引只在用户缓存目录，不在仓库写 `tags` 文件，也没有 `tags` 子命令。范围是 workspace；其下多个项目根按 content root 切，第一次需要时再索引。不索引工具链 sysroot 和依赖缓存。自动索引默认关，由 `initializationOptions.autoIndex`、工作区 `[ctags] autoIndex` 或请求 `lspmux/index` 打开。过期文件才跑 Universal Ctags；`didSave` 按文件增量。查询不调用 `ctags` / `readtags`。definition 在同一文件里，索引行落在上游范围内或只差一行则丢掉，保留上游位置；hover、documentSymbol、workspace/symbol、completion 合并。诊断、references、rename、codeAction 不走索引。 |
 
 `REQ-NO-TAGS` 废弃，由 REQ-TAGS 替代。
 

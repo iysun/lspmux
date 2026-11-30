@@ -155,7 +155,7 @@ definition / hover / references 按 URI + 范围去重。hover 只能回一个�
 
 | 方法 | 只上游 | 只索引 | 两个都开 |
 |---|---|---|---|
-| definition、hover | 上游 | 索引 | 并在一起。definition 按 URI+行去重，冲突留上游 |
+| definition、hover | 上游 | 索引 | 并在一起。definition 同一文件里，索引行落在上游范围内或只差一行就丢掉，留下上游位置 |
 | documentSymbol | 上游，有层级优先 | 扁平项 | 上游非空则保留其形状，再接索引里没见过的项 |
 | workspace/symbol | 上游 | 对得上查询串的项 | 先上游，再接没见过的项 |
 | completion | 上游 | 索引项接在后面，按 label 去重 | 同左 |
