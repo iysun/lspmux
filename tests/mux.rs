@@ -687,7 +687,11 @@ fn item_labels(msg: &Rpc) -> Vec<String> {
         .as_array()
         .unwrap()
         .iter()
-        .filter_map(|item| item.get("label").and_then(Value::as_str).map(str::to_string))
+        .filter_map(|item| {
+            item.get("label")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
         .collect()
 }
 
@@ -706,13 +710,7 @@ async fn send_complete(c: &mut Client, tick: i64, prefix: &str, line: u64, chara
 
 #[tokio::test]
 async fn async_completion_filters_prefix_and_keeps_snippet() {
-    let mut c = start(named_pair(
-        "html",
-        "css",
-        &["--snippet", "html($1)"],
-        &[],
-    ))
-    .await;
+    let mut c = start(named_pair("html", "css", &["--snippet", "html($1)"], &[])).await;
     handshake(&mut c).await;
     send_complete(&mut c, 7, "ht", 0, 0).await;
     let msg = c
@@ -729,13 +727,7 @@ async fn async_completion_filters_prefix_and_keeps_snippet() {
 
 #[tokio::test]
 async fn async_completion_budget_pushes_partial() {
-    let mut c = start(named_pair(
-        "html",
-        "css",
-        &[],
-        &["--delay-ms", "1500"],
-    ))
-    .await;
+    let mut c = start(named_pair("html", "css", &[], &["--delay-ms", "1500"])).await;
     handshake(&mut c).await;
     send_complete(&mut c, 3, "", 0, 0).await;
     let msg = tokio::time::timeout(
@@ -798,7 +790,11 @@ async fn async_script_position_skips_vscode_css() {
     let msg = c
         .recv_until(|m| m.method() == Some("lspmux/completion") && m.params()["tick"] == 9)
         .await;
-    assert_eq!(item_labels(&msg), vec!["vscode-html".to_string()], "{msg:?}");
+    assert_eq!(
+        item_labels(&msg),
+        vec!["vscode-html".to_string()],
+        "{msg:?}"
+    );
 }
 
 #[tokio::test]

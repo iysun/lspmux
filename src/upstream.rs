@@ -1,8 +1,6 @@
-use std::process::Stdio;
-
 use anyhow::{Context, Result};
 use tokio::io::BufReader;
-use tokio::process::{Child, Command};
+use tokio::process::Child;
 use tokio::sync::mpsc;
 
 use crate::rpc::Rpc;
@@ -24,21 +22,8 @@ pub fn spawn(
     argv: &[String],
     events: mpsc::UnboundedSender<UpstreamEvent>,
 ) -> Result<Spawned> {
-    if argv.is_empty() {
-        anyhow::bail!("empty argv for server {name}");
-    }
-    let mut cmd = Command::new(&argv[0]);
-    cmd.args(&argv[1..])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
+    let mut cmd = crate::argv::stdio_command(argv)
+        .with_context(|| format!("spawning {name}: {}", argv.join(" ")))?;
     let mut child = cmd
         .spawn()
         .with_context(|| format!("spawning {name}: {}", argv.join(" ")))?;

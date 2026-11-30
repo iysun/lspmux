@@ -1074,14 +1074,8 @@ impl Session {
         let names = names.unwrap_or_else(|| self.route_names(method, &params));
         let id = RequestId::String(format!("lspmux-async-{}", self.next_async));
         self.next_async += 1;
-        self.async_calls.insert(
-            id.clone(),
-            AsyncCall {
-                tick,
-                kind,
-                prefix,
-            },
-        );
+        self.async_calls
+            .insert(id.clone(), AsyncCall { tick, kind, prefix });
         if kind == AsyncKind::Complete {
             self.active_complete = Some(id.clone());
         }
@@ -1159,7 +1153,13 @@ impl Session {
             self.async_calls.remove(&id);
             return;
         };
-        self.push_async(&id, &inf.method, &inf.parts, inf.tags.as_ref(), force_incomplete);
+        self.push_async(
+            &id,
+            &inf.method,
+            &inf.parts,
+            inf.tags.as_ref(),
+            force_incomplete,
+        );
         self.async_calls.remove(&id);
         if self.active_complete.as_ref() == Some(&id) {
             self.active_complete = None;
@@ -1234,9 +1234,10 @@ impl Session {
                     json!({ "tick": tick, "locations": locations }),
                 )
             }
-            AsyncKind::Resolve => {
-                Rpc::notify("lspmux/resolveResult", json!({ "tick": tick, "item": payload }))
-            }
+            AsyncKind::Resolve => Rpc::notify(
+                "lspmux/resolveResult",
+                json!({ "tick": tick, "item": payload }),
+            ),
         };
         self.to_editor.send(note).ok();
     }

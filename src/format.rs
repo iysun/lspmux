@@ -1,11 +1,9 @@
 use std::path::Path;
-use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
-use tokio::process::Command;
 
 use crate::document::utf16_end_position;
 
@@ -35,27 +33,15 @@ pub fn whole_file_edits(original: &str, formatted: &str) -> Value {
 }
 
 pub async fn run(argv: &[String], text: &str, file: Option<&Path>) -> Result<String> {
-    anyhow::ensure!(!argv.is_empty(), "empty format argv");
     let argv = interpolate_argv(argv, file);
-    let mut cmd = Command::new(&argv[0]);
-    cmd.args(&argv[1..])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+    let mut cmd = crate::argv::stdio_command(&argv)
+        .with_context(|| format!("spawning formatter: {}", argv.join(" ")))?;
     if let Some(dir) = file
         .and_then(Path::parent)
         .filter(|d| !d.as_os_str().is_empty())
     {
         cmd.current_dir(dir);
     }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-
     let mut child = cmd
         .spawn()
         .with_context(|| format!("spawning formatter: {}", argv.join(" ")))?;
