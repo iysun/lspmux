@@ -48,9 +48,27 @@ pub struct Index {
     by_name: HashMap<String, Vec<Entry>>,
     by_file: HashMap<PathBuf, Vec<Entry>>,
     indexed_roots: HashSet<PathBuf>,
+    lsp_exts: HashSet<String>,
+    lsp_filenames: HashSet<String>,
 }
 
 impl Index {
+    pub fn skip_lsp_sources(&mut self, exts: HashSet<String>, filenames: HashSet<String>) {
+        self.lsp_exts = exts;
+        self.lsp_filenames = filenames;
+    }
+
+    fn is_lsp_source(&self, path: &Path) -> bool {
+        if let Some(name) = path.file_name().and_then(|s| s.to_str()) {
+            if self.lsp_filenames.contains(&name.to_ascii_lowercase()) {
+                return true;
+            }
+        }
+        path.extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|ext| self.lsp_exts.contains(&ext.to_ascii_lowercase()))
+    }
+
     pub fn open(workspace: PathBuf) -> Self {
         let cache_dir = cache_dir_for(&workspace);
         let _ = fs::create_dir_all(&cache_dir);
@@ -185,6 +203,9 @@ impl Index {
 
     fn ingest(&mut self, entries: Vec<Entry>) {
         for e in entries {
+            if self.is_lsp_source(&e.path) {
+                continue;
+            }
             self.by_name
                 .entry(e.name.to_ascii_lowercase())
                 .or_default()
@@ -1159,5 +1180,33 @@ mod tests {
         assert!(hover["contents"]["value"].as_str().unwrap().contains("foo"));
         let comps = idx.completion("fo");
         assert_eq!(comps["items"][0]["label"], "foo");
+    }
+
+    #[test]
+    fn lsp_sources_stay_out_of_the_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut idx = Index::open(dir.path().to_path_buf());
+        idx.skip_lsp_sources(
+            std::collections::HashSet::from(["rs".into()]),
+            std::collections::HashSet::new(),
+        );
+        idx.ingest(vec![
+            Entry {
+                name: "foo".into(),
+                path: PathBuf::from("/proj/a.rs"),
+                line: 1,
+                kind: "function".into(),
+                signature: None,
+            },
+            Entry {
+                name: "bar".into(),
+                path: PathBuf::from("/proj/Makefile"),
+                line: 1,
+                kind: "target".into(),
+                signature: None,
+            },
+        ]);
+        assert!(idx.definition("foo").is_null());
+        assert_eq!(idx.definition("bar")[0]["range"]["start"]["line"], 0);
     }
 }

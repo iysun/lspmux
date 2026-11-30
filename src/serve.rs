@@ -541,7 +541,10 @@ impl Session {
         if let Some(root) = workspace_root(&params) {
             self.config.overlay_workspace(&root);
             if self.config.ctags.enable {
-                self.index = Some(Index::open(root));
+                let mut idx = Index::open(root);
+                let (exts, names) = self.config.lsp_path_markers();
+                idx.skip_lsp_sources(exts, names);
+                self.index = Some(idx);
             }
         }
         self.auto_index = params

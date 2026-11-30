@@ -20,7 +20,7 @@ flowchart LR
 
 - 按配置拉起上游，转发 LSP，多路结果按下面的表合并。某 `languageId` 第一次用到才启动。
 - `html` 固定三路上游，并把 `<script>` / `<style>` 切成独立文档。
-- 进程内符号索引（Universal Ctags 只在建索引和增量时调用）。和上游同时开，不是上游空了才顶上。
+- 进程内符号索引（Universal Ctags 只在建索引和增量时调用）。一个语言只走一条：`servers` 非空走上游，否则走索引。
 - `format` argv：stdin 进全文，stdout 出结果。配了就盖过该语言上游自己的格式化。
 - 两条补全/跳转链路都在：标准请求-应答，以及 `lspmux/*` 通知。Emacs 菜单走通知，避免在主线程上等待。
 - Windows 上把 argv 收成 `CreateProcess` 能启动的程序（PATHEXT、shebang）。Linux 交给内核。
@@ -50,12 +50,12 @@ flowchart LR
 | `servers` 省略 | 叠配置时不改这一项。内置表里每个语言都写了 |
 | `servers = []` | 不拉 LSP |
 | `servers = ["名", ...]` | 这些名字对应 `[[server]]`。一个语言多条就是 HTML 那种聚合 |
-| `tags` 省略 | 该语言在表里则视为 `true` |
-| `tags = false` | 不查索引 |
+| `tags` 省略 | 没有服务器时查索引。有服务器时这条不起作用 |
+| `tags = false` | 没有服务器也不查索引 |
 | `format` 省略 | 不改；内置表里都没配 |
 | `format = []` | 关掉 argv 格式化 |
 | `format = ["shfmt", ...]` | 非空则 formatting 走这个 argv |
-| 表里没有的 `languageId` | 不拉上游，不查索引，不跑 formatter |
+| 表里没有的 `languageId` | 不拉上游，查索引，不跑 formatter |
 | `[ctags].enable = false` | 总闸，所有语言都不读索引 |
 | `[ctags].autoIndex` | 默认关。为真时 `didOpen` 建索引 |
 
@@ -105,7 +105,7 @@ Windows 上 `CreateProcess` 不查 `PATHEXT`，也不认 shebang。拉起前先�
 |---|---|
 | 文档同步 | 该语言的全部上游。`html` 见下一节 |
 | definition、hover、references、documentHighlight、typeDefinition、implementation、declaration | 声明了对应能力的全部上游，结果合并 |
-| documentSymbol | 全部上游。有层级的结果优先于扁平项。该语言开了 tags 再并上索引 |
+| documentSymbol | 全部上游。有层级的结果优先于扁平项。该语言没有服务器时才用索引 |
 | codeAction、completion | 全部，列表接在一起 |
 | completionItem/resolve、codeAction/resolve | 只发给产生该 item 的上游。`data` 里有 mux 标记，发出去之前剥掉 |
 | formatting、rangeFormatting | 该语言 `format` 非空则跑 argv，不发给上游。否则发给 `servers` 里第一个声明了该能力的 |
@@ -153,14 +153,12 @@ definition / hover / references 按 URI + 范围去重。hover 只能回一个�
 
 自动索引默认关。`initializationOptions.autoIndex` 或工作区 `[ctags] autoIndex` 为真时，`didOpen` 建索引。手动请求是 `lspmux/index`，参数 `{ "uri": "file://..." }`。
 
-| 方法 | 只上游 | 只索引 | 两个都开 |
-|---|---|---|---|
-| definition、hover | 上游 | 索引 | 并在一起。definition 同一文件里，索引行落在上游范围内或只差一行就丢掉，留下上游位置 |
-| documentSymbol | 上游，有层级优先 | 扁平项 | 上游非空则保留其形状，再接索引里没见过的项 |
-| workspace/symbol | 上游 | 对得上查询串的项 | 先上游，再接没见过的项 |
-| completion | 上游 | 索引项接在后面，按 label 去重 | 同左 |
-| references、rename、codeAction、诊断 | 上游；没有就空 | 空 | 只有上游 |
-| formatting | 有 `format` 走 argv，否则上游 | 同左 | 同左 |
+| 方法 | 有服务器 | 没有服务器 |
+|---|---|---|
+| definition、hover、documentSymbol、completion | 只问上游 | 只查索引 |
+| workspace/symbol | 问已启动的上游，再接索引里其余语言的项 | 只查索引 |
+| references、rename、codeAction、诊断 | 上游；没有就空 | 空 |
+| formatting | 有 `format` 走 argv，否则上游 | 有 `format` 走 argv，否则空 |
 
 索引经常只有行号。列号在那一行里再搜符号名；找不到就用 0。
 

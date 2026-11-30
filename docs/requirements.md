@@ -28,7 +28,7 @@
 
 | ID | 级别 | 陈述 |
 |----|------|------|
-| REQ-CONFIG | MUST | 四层，后面盖过前面：内置表、用户配置（或 `--config`）、编辑器 `initializationOptions.config`、工作区 `lspmux.toml`。同名 `server` 整段替换。`language` 只替换出现了的字段。内置表是一对一 argv，外加 html 三路和这两路的 `provideFormatter`。Java 与「只格式化」的语言不在内置表里。未出现的 `languageId` 不拉上游、不查索引、不跑 formatter。 |
+| REQ-CONFIG | MUST | 四层，后面盖过前面：内置表、用户配置（或 `--config`）、编辑器 `initializationOptions.config`、工作区 `lspmux.toml`。同名 `server` 整段替换。`language` 只替换出现了的字段。内置表是一对一 argv，外加 html 三路和这两路的 `provideFormatter`。Java 与「只格式化」的语言不在内置表里。未出现的 `languageId` 不拉上游、查索引、不跑 formatter。 |
 | REQ-EDITOR-CONFIG | MUST | 编辑器配置是 JSON，字段与 toml 相同，在 `initialize` 时叠上。`initializationOptions` 里的 `autoIndex` 和 `config` 不得转给上游。 |
 | REQ-NO-MACHINE-PATH | MUST | 内置表不写本机绝对路径。这种 argv 放用户配置。更靠后的一层不要再传同名 `server`，否则整段盖掉。 |
 
@@ -36,7 +36,7 @@
 
 | ID | 级别 | 陈述 |
 |----|------|------|
-| REQ-TAGS | MUST | 进程内引擎，不拉 ctags-lsp。与上游按 `[[language]]` 独立开关，省略 `tags` 视为开。索引只在用户缓存目录，不在仓库写 `tags` 文件，也没有 `tags` 子命令。范围是 workspace；其下多个项目根按 content root 切，第一次需要时再索引。不索引工具链 sysroot 和依赖缓存。自动索引默认关，由 `initializationOptions.autoIndex`、工作区 `[ctags] autoIndex` 或请求 `lspmux/index` 打开。过期文件才跑 Universal Ctags；`didSave` 按文件增量。查询不调用 `ctags` / `readtags`。definition 在同一文件里，索引行落在上游范围内或只差一行则丢掉，保留上游位置；hover、documentSymbol、workspace/symbol、completion 合并。诊断、references、rename、codeAction 不走索引。 |
+| REQ-TAGS | MUST | 进程内引擎，不拉 ctags-lsp。`servers` 非空的语言不查索引。没声明服务器的语言（表里没有，或 `servers = []`）只查索引；`tags = false` 可以再关掉。索引只在用户缓存目录，不在仓库写 `tags` 文件，也没有 `tags` 子命令。范围是 workspace；其下多个项目根按 content root 切，第一次需要时再索引。不索引工具链 sysroot、依赖缓存，以及已经声明了服务器的语言的源文件。自动索引默认关，由 `initializationOptions.autoIndex`、工作区 `[ctags] autoIndex` 或请求 `lspmux/index` 打开。过期文件才跑 Universal Ctags；`didSave` 按文件增量。查询不调用 `ctags` / `readtags`。`workspace/symbol` 先取上游，再接索引里其余语言的项。诊断、references、rename、codeAction 不走索引。 |
 
 `REQ-NO-TAGS` 废弃，由 REQ-TAGS 替代。
 

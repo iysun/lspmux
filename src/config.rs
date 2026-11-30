@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -21,7 +21,7 @@ pub struct Language {
     /// `None` = 省略（overlay 时不改）；`Some([])` = 不拉 LSP。
     #[serde(default)]
     pub servers: Option<Vec<String>>,
-    /// `None` = 省略，视同 `true`（与 `[ctags].enable` 总闸相与）。
+    /// 只对没有 `servers` 的语言有效。省略视同 `true`。有服务器的语言不查索引。
     #[serde(default)]
     pub tags: Option<bool>,
     /// PATH argv：stdin = 文档全文，stdout = 格式化结果。
@@ -190,15 +190,59 @@ impl Config {
         if argv.is_empty() { None } else { Some(argv) }
     }
 
+    pub fn uses_lsp(&self, language_id: &str) -> bool {
+        self.language
+            .iter()
+            .find(|l| l.id == language_id)
+            .and_then(|l| l.servers.as_ref())
+            .is_some_and(|names| names.iter().any(|name| !name.is_empty()))
+    }
+
+    /// 声明了服务器的语言只走上游。没声明的（表里没有，或 `servers = []`）走索引。
     pub fn tags_enabled_for(&self, language_id: &str) -> bool {
-        if !self.ctags.enable {
+        if !self.ctags.enable || self.uses_lsp(language_id) {
             return false;
         }
         self.language
             .iter()
             .find(|l| l.id == language_id)
             .map(|l| l.tags.unwrap_or(true))
-            .unwrap_or(false)
+            .unwrap_or(true)
+    }
+
+    /// ctags 会扫整个 content root。这些扩展名和文件名属于有服务器的语言，不进索引。
+    pub fn lsp_path_markers(&self) -> (HashSet<String>, HashSet<String>) {
+        let mut exts = HashSet::new();
+        let mut names = HashSet::new();
+        for lang in &self.language {
+            if !self.uses_lsp(&lang.id) {
+                continue;
+            }
+            let more: &[&str] = match lang.id.as_str() {
+                "c" => &["c", "h"],
+                "cpp" => &["cpp", "cc", "cxx", "hpp", "hh", "hxx", "h"],
+                "python" => &["py", "pyi"],
+                "javascript" => &["js", "jsx", "mjs", "cjs"],
+                "typescript" => &["ts", "mts", "cts"],
+                "typescriptreact" => &["tsx"],
+                "html" => &["html", "htm"],
+                "css" => &["css"],
+                "go" => &["go"],
+                "rust" => &["rs"],
+                "java" => &["java"],
+                "go.mod" => {
+                    names.insert("go.mod".into());
+                    &[]
+                }
+                "go.work" => {
+                    names.insert("go.work".into());
+                    &[]
+                }
+                _ => &[],
+            };
+            exts.extend(more.iter().map(|ext| (*ext).to_string()));
+        }
+        (exts, names)
     }
 
     pub fn language_ids_for_server(&self, name: &str) -> Vec<&str> {
@@ -239,6 +283,7 @@ mod tests {
         .unwrap();
         cfg.overlay(extra);
         assert!(cfg.servers_for("java").is_empty());
+        assert!(!cfg.uses_lsp("java"));
         assert!(cfg.tags_enabled_for("java"));
         assert_eq!(cfg.server("from-editor").unwrap().argv, ["from-editor"]);
     }
@@ -279,7 +324,14 @@ mod tests {
         assert_eq!(cfg.servers_for("python")[0].name, "pyright");
         assert_eq!(cfg.servers_for("go")[0].name, "gopls");
         assert_eq!(cfg.servers_for("rust")[0].name, "rust-analyzer");
+        assert!(!cfg.tags_enabled_for("rust"));
+        assert!(cfg.tags_enabled_for("unknown"));
         assert!(cfg.servers_for("java").is_empty());
+        let (exts, names) = cfg.lsp_path_markers();
+        assert!(exts.contains("rs"));
+        assert!(exts.contains("h"));
+        assert!(names.contains("go.mod"));
+        assert!(!exts.contains("sh"));
     }
 
     #[test]
@@ -332,11 +384,13 @@ mod tests {
             "#,
         )
         .unwrap();
-        assert!(cfg.tags_enabled_for("c"));
+        assert!(cfg.uses_lsp("c"));
+        assert!(!cfg.tags_enabled_for("c"));
         assert!(!cfg.tags_enabled_for("python"));
+        assert!(!cfg.uses_lsp("makefile"));
         assert!(cfg.tags_enabled_for("makefile"));
         assert!(cfg.servers_for("makefile").is_empty());
-        assert!(!cfg.tags_enabled_for("unknown"));
+        assert!(cfg.tags_enabled_for("unknown"));
     }
 
     #[test]
@@ -354,6 +408,7 @@ mod tests {
         )
         .unwrap();
         assert!(!cfg.tags_enabled_for("c"));
+        assert!(!cfg.tags_enabled_for("unknown"));
     }
 
     #[test]
