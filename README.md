@@ -31,22 +31,13 @@ eglot 拉起的进程始终是 `lspmux`。`eglot-server-programs` 只负责连�
 
 plist 由 Emacs 编成 JSON：关键字去掉冒号变成字段名，向量变成数组，`t` 变成 `true`。空的服务器列表写 `[]`，不要写 `nil`。改完要 `M-x eglot-reconnect`（或重启 Emacs）；这项只在 `initialize` 时读一次。
 
-JavaScript、TypeScript、C/C++、Python、Go、Rust、CSS、HTML 都在内置表里，不写进 `iys/lspmux-config` 也会拉对应的服务器。只有要改 argv 或换掉某一路时才覆盖。`jdtls` 不在内置表里。含本机 JDK 路径的 argv 放用户配置（Windows `%AppData%\lspmux\config\config.toml`），不要放进 Emacs：编辑器配置在用户配置之后，同名 `server` 会整段盖掉 toml。
+JavaScript、TypeScript、C/C++、Python、Go、Rust、CSS、HTML 都在内置表里，不写进 `iys/lspmux-config` 也会拉对应的服务器。只有要改 argv 或换掉某一路时才覆盖。`jdtls` 不在内置表里，也不要写进 Emacs。Emacs 配置会在多台机器之间同步；声明 `servers = ["jdtls"]` 会让这门语言被当成有服务器，没装 `jdtls` 的机器既不拉上游也不查 ctags。语言绑定和 argv 一起放用户配置，见下面的 Java 一节。
 
-把本仓当 Emacs 配置的 submodule 用时，`user-lisp/init-lsp.el` 里是：
+把本仓当 Emacs 配置的 submodule 用时，`iys/lspmux-config` 保持 `nil`。Emacs 只决定哪些 mode 连上 `lspmux`，不叠语言表。
 
-```elisp
-(setq iys/lspmux-config
-      '(:language [(:id "java" :servers ["jdtls"])
-                   (:id "shellscript" :servers [] :format ["shfmt"])
-                   (:id "sh" :servers [] :format ["shfmt"])]))
-```
+没写进某一层 `:language` 的 id 继续用内置表。工作区根的 `lspmux.toml` 在编辑器配置之后再叠一次，可以只改某一个工程。
 
-这里没有写 `html` 和 `javascript`。没出现的 id 继续用内置的三路上游和 `typescript-language-server`。`setq` 会换掉整个变量，java 和 shell 要留在同一份表里。要改某个已经内置的服务器，把同名 `:server` 整段写上，含 `:argv`。jdtls 的 argv 例子见下面的 Java 一节，写进用户配置，不写进这份 `setq`。
-
-没写进 `:language` 的 id 继续用内置表。工作区根的 `lspmux.toml` 在这份 Emacs 配置之后再叠一次，可以只改某一个工程。
-
-内置表里，除 `html` 外都是一对一：一个 language id、一条 argv。`html` 固定三路上游，并带上下面的 `provideFormatter`。没有「不拉服务器、只跑格式化」的语言。
+内置表里，会拉 LSP 的语言除 `html` 外都是一对一。`html` 固定三路上游，并带下面的 `provideFormatter`。`sh` / `shellscript` 不拉服务器，格式化走 `shfmt`。
 
 | language id | argv |
 |---|---|
@@ -57,6 +48,7 @@ JavaScript、TypeScript、C/C++、Python、Go、Rust、CSS、HTML 都在内置�
 | `html` | `vscode-html`、`vscode-css`、`typescript` |
 | `go`，`go.mod`，`go.work` | `gopls` |
 | `rust` | `rust-analyzer` |
+| `sh`，`shellscript` | 不拉服务器，`format = ["shfmt"]` |
 
 下面是要自己写进用户配置、编辑器配置或工作区 `lspmux.toml` 的常用片段。内置已经有的，只在要改 argv 时再写。
 
@@ -124,7 +116,7 @@ name = "rust-analyzer"
 argv = ["rust-analyzer"]
 ```
 
-Java 不在内置表里。启动脚本是 shebang，还要单独的 JDK，参数跟机器走。含绝对路径时写用户配置（Windows `%AppData%\lspmux\config\config.toml`），不要在编辑器配置里再传同名 `server`：
+Java 不在内置表里，也不要写进会同步的编辑器配置。启动脚本是 shebang，还要单独的 JDK，参数跟机器走。要用的那台机器在用户配置里把语言和 argv 写在一起（Linux `~/.config/lspmux/config.toml`，Windows `%AppData%\lspmux\config\config.toml`）。只写 `[[server]]` 不会把 `java` 接上去；编辑器再补 `servers = ["jdtls"]` 则会在没装的机器上关掉 ctags：
 
 ```toml
 [[language]]
@@ -173,7 +165,7 @@ name = "typescript"
 argv = ["typescript-language-server", "--stdio"]
 ```
 
-Shell 不拉语言服务器，只用 `format`。`format` 是 stdin 进、stdout 出的 PATH argv，配了就盖过该语言上游自己的格式化。`servers = []` 表示不拉 LSP。eglot 的 `sh-mode` 默认 language id 是 `sh`，显式设成 `shellscript` 时要两条都写。
+Shell 已在内置表里：不拉语言服务器，`SPC f` 走 `shfmt`。`format` 是 stdin 进、stdout 出的 PATH argv，配了就盖过该语言上游自己的格式化。`servers = []` 表示不拉 LSP。eglot 的 `sh-mode` 默认 language id 是 `sh`，本配置显式设成 `shellscript`，所以两条都写了。要换格式化程序时再覆盖：
 
 ```toml
 [[language]]

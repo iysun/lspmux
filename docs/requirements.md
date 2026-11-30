@@ -28,7 +28,7 @@
 
 | ID | 级别 | 陈述 |
 |----|------|------|
-| REQ-CONFIG | MUST | 四层，后面盖过前面：内置表、用户配置（或 `--config`）、编辑器 `initializationOptions.config`、工作区 `lspmux.toml`。同名 `server` 整段替换。`language` 只替换出现了的字段。内置表是一对一 argv，外加 html 三路和这两路的 `provideFormatter`。Java 与「只格式化」的语言不在内置表里。未出现的 `languageId` 不拉上游、查索引、不跑 formatter。 |
+| REQ-CONFIG | MUST | 四层，后面盖过前面：内置表、用户配置（或 `--config`）、编辑器 `initializationOptions.config`、工作区 `lspmux.toml`。同名 `server` 整段替换。`language` 只替换出现了的字段。内置表是一对一 argv，外加 html 三路和这两路的 `provideFormatter`，以及 `sh` / `shellscript` 的 `shfmt`（不拉服务器）。Java 不在内置表里。未出现的 `languageId` 不拉上游、查索引、不跑 formatter。 |
 | REQ-EDITOR-CONFIG | MUST | 编辑器配置是 JSON，字段与 toml 相同，在 `initialize` 时叠上。`initializationOptions` 里的 `autoIndex` 和 `config` 不得转给上游。 |
 | REQ-NO-MACHINE-PATH | MUST | 内置表不写本机绝对路径。这种 argv 放用户配置。更靠后的一层不要再传同名 `server`，否则整段盖掉。 |
 

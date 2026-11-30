@@ -310,6 +310,17 @@ mod tests {
             if lang.id == "html" {
                 continue;
             }
+            if lang.id == "sh" || lang.id == "shellscript" {
+                assert_eq!(lang.servers.as_deref(), Some([].as_slice()), "{}", lang.id);
+                assert_eq!(
+                    cfg.format_argv(&lang.id).map(<[String]>::to_vec),
+                    Some(vec!["shfmt".into()]),
+                    "{}",
+                    lang.id
+                );
+                assert!(cfg.tags_enabled_for(&lang.id), "{}", lang.id);
+                continue;
+            }
             assert_eq!(lang.servers.as_ref().map(Vec::len), Some(1), "{}", lang.id);
             assert!(lang.format.is_none(), "{}", lang.id);
         }

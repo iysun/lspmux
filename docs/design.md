@@ -52,7 +52,7 @@ flowchart LR
 | `servers = ["名", ...]` | 这些名字对应 `[[server]]`。一个语言多条就是 HTML 那种聚合 |
 | `tags` 省略 | 没有服务器时查索引。有服务器时这条不起作用 |
 | `tags = false` | 没有服务器也不查索引 |
-| `format` 省略 | 不改；内置表里都没配 |
+| `format` 省略 | 不改。内置表里只有 `sh` / `shellscript` 配了 `shfmt` |
 | `format = []` | 关掉 argv 格式化 |
 | `format = ["shfmt", ...]` | 非空则 formatting 走这个 argv |
 | 表里没有的 `languageId` | 不拉上游，查索引，不跑 formatter |
@@ -61,7 +61,7 @@ flowchart LR
 
 `initializationOptions.autoIndex` 与 `.config` 只给 mux。转给上游的 `initialize` 会删掉这两项。
 
-内置表是一对一的 PATH argv，外加 `html` 三路（`vscode-html`、`vscode-css`、`typescript`，前两个带 `provideFormatter`）。没有 Java，也没有「只格式化、不拉服务器」的语言。含本机绝对路径的 argv（例如 jdtls 的 `--java-executable`）放用户配置，不要写进内置表，也不要在更靠后的一层再传同名 `server`。
+内置表是一对一的 PATH argv，外加 `html` 三路（`vscode-html`、`vscode-css`、`typescript`，前两个带 `provideFormatter`），以及 `sh` / `shellscript`：`servers = []`，`format = ["shfmt"]`。没有 Java。含本机绝对路径的 argv（例如 jdtls 的 `--java-executable`）放用户配置，不要写进内置表，也不要在更靠后的一层再传同名 `server`。
 
 `[[server]].initialization` 合并进该上游自己的 `initializationOptions`。
 

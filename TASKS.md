@@ -38,7 +38,7 @@ initialize 立刻应答。内置表覆盖 c/cpp/python/js/ts/html/css/go/rust。
 
 ### T3b — argv 格式化
 
-`[[language]].format`：stdin 全文、stdout 替换，配了就盖过上游 formatting。shell 的 `shfmt` 曾经写在内置表里，后来移出：内置表只留会拉 LSP 的简单 argv，只格式化的语言由编辑器或用户配置声明。
+`[[language]].format`：stdin 全文、stdout 替换，配了就盖过上游 formatting。`sh` / `shellscript` 的 `shfmt` 在内置表里，各台机器相同。Java 这种带本机路径的项不进内置表，也不进会同步的编辑器配置。
 
 ### T5 — 异步通知
 

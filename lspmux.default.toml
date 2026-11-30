@@ -1,4 +1,5 @@
-# 除 html 外都是一对一。html 固定三路上游；只格式化不拉 LSP 的语言见 README，不放这里。
+# 除 html 外，会拉 LSP 的语言都是一对一。html 固定三路上游。
+# shell 不拉服务器，只跑 PATH 上的 shfmt。各台机器相同，所以放内置表。
 
 [[language]]
 id = "c"
@@ -47,6 +48,16 @@ servers = ["gopls"]
 [[language]]
 id = "rust"
 servers = ["rust-analyzer"]
+
+[[language]]
+id = "shellscript"
+servers = []
+format = ["shfmt"]
+
+[[language]]
+id = "sh"
+servers = []
+format = ["shfmt"]
 
 [[server]]
 name = "clangd"
