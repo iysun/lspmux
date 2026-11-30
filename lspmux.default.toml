@@ -1,4 +1,4 @@
-# Built-in languages for Emacs eglot (PATH argv, not installed by lspmux).
+# 除 html 外都是一对一。html 固定三路上游；只格式化不拉 LSP 的语言见 README，不放这里。
 
 [[language]]
 id = "c"
@@ -48,22 +48,6 @@ servers = ["gopls"]
 id = "rust"
 servers = ["rust-analyzer"]
 
-# eglot sh-mode 默认 languageId 是 "sh"；显式 :language-id "shellscript" 时走这一条。
-[[language]]
-id = "shellscript"
-servers = []
-format = ["shfmt"]
-
-[[language]]
-id = "sh"
-servers = []
-format = ["shfmt"]
-
-# 补全和跳转走 jdtls；tags 仍开着（省略即 true）。
-[[language]]
-id = "java"
-servers = ["jdtls"]
-
 [[server]]
 name = "clangd"
 argv = ["clangd"]
@@ -76,11 +60,10 @@ argv = ["pyright-langserver", "--stdio"]
 name = "typescript"
 argv = ["typescript-language-server", "--stdio"]
 
+# 不设的话它不声明格式化，请求会落到 typescript，整篇替换会把 HTML 写成切出来的 JS。
 [[server]]
 name = "vscode-html"
 argv = ["vscode-html-language-server", "--stdio"]
-# 不设的话它不声明 documentFormattingProvider，格式化会落到 typescript。
-# typescript 打开的是切出来的 JS，整篇替换会把 HTML 缓冲区写成那份空白文档。
 initialization = { provideFormatter = true }
 
 [[server]]
@@ -95,7 +78,3 @@ argv = ["gopls"]
 [[server]]
 name = "rust-analyzer"
 argv = ["rust-analyzer"]
-
-[[server]]
-name = "jdtls"
-argv = ["jdtls"]

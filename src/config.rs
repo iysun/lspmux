@@ -113,6 +113,10 @@ impl Config {
         parse_toml(s)
     }
 
+    pub fn from_value(value: &Value) -> Result<Self> {
+        serde_json::from_value(value.clone()).context("parsing editor config")
+    }
+
     pub fn overlay(&mut self, other: Config) {
         for lang in other.language {
             if let Some(existing) = self.language.iter_mut().find(|l| l.id == lang.id) {
@@ -223,40 +227,59 @@ pub fn user_config_path() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
-    fn builtin_has_html_trio() {
+    fn editor_json_overlays_language() {
+        let mut cfg = Config::builtin();
+        let extra = Config::from_value(&json!({
+            "language": [{ "id": "java", "servers": [] }],
+            "server": [{ "name": "from-editor", "argv": ["from-editor"] }]
+        }))
+        .unwrap();
+        cfg.overlay(extra);
+        assert!(cfg.servers_for("java").is_empty());
+        assert!(cfg.tags_enabled_for("java"));
+        assert_eq!(cfg.server("from-editor").unwrap().argv, ["from-editor"]);
+    }
+
+    #[test]
+    fn builtin_is_one_server_per_language() {
         let cfg = Config::builtin();
-        let names: Vec<_> = cfg
+        assert!(!cfg.language.is_empty());
+        let html: Vec<_> = cfg
             .servers_for("html")
             .iter()
             .map(|s| s.name.as_str())
             .collect();
-        assert_eq!(names, ["vscode-html", "vscode-css", "typescript"]);
+        assert_eq!(html, ["vscode-html", "vscode-css", "typescript"]);
         assert_eq!(
             cfg.server("vscode-html").unwrap().initialization["provideFormatter"],
             Value::Bool(true)
         );
-    }
-
-    #[test]
-    fn builtin_maps_emacs_languages() {
-        let cfg = Config::builtin();
+        assert_eq!(
+            cfg.server("vscode-css").unwrap().initialization["provideFormatter"],
+            Value::Bool(true)
+        );
+        for lang in &cfg.language {
+            if lang.id == "html" {
+                continue;
+            }
+            assert_eq!(lang.servers.as_ref().map(Vec::len), Some(1), "{}", lang.id);
+            assert!(lang.format.is_none(), "{}", lang.id);
+        }
+        for spec in &cfg.server {
+            if spec.name == "vscode-html" || spec.name == "vscode-css" {
+                continue;
+            }
+            assert!(spec.initialization.is_null(), "{}", spec.name);
+        }
+        assert_eq!(cfg.servers_for("javascript")[0].name, "typescript");
         assert_eq!(cfg.servers_for("cpp")[0].name, "clangd");
         assert_eq!(cfg.servers_for("python")[0].name, "pyright");
         assert_eq!(cfg.servers_for("go")[0].name, "gopls");
         assert_eq!(cfg.servers_for("rust")[0].name, "rust-analyzer");
-        assert_eq!(
-            cfg.format_argv("shellscript").map(<[String]>::to_vec),
-            Some(vec!["shfmt".into()])
-        );
-        assert_eq!(
-            cfg.format_argv("sh").map(<[String]>::to_vec),
-            Some(vec!["shfmt".into()])
-        );
-        assert!(cfg.servers_for("shellscript").is_empty());
-        assert_eq!(cfg.servers_for("java")[0].name, "jdtls");
-        assert!(cfg.tags_enabled_for("java"));
+        assert!(cfg.servers_for("java").is_empty());
     }
 
     #[test]
@@ -335,7 +358,18 @@ mod tests {
 
     #[test]
     fn format_overlay_empty_disables() {
-        let mut cfg = Config::builtin();
+        let mut cfg = Config::from_toml_str(
+            r#"
+            [[language]]
+            id = "sh"
+            format = ["shfmt"]
+
+            [[language]]
+            id = "shellscript"
+            format = ["shfmt"]
+            "#,
+        )
+        .unwrap();
         cfg.overlay(
             Config::from_toml_str(
                 r#"

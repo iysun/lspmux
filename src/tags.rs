@@ -350,7 +350,45 @@ pub fn path_to_uri(path: &Path) -> String {
 pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
     let rest = uri.strip_prefix("file://")?;
     let rest = rest.strip_prefix("localhost").unwrap_or(rest);
-    Some(PathBuf::from(rest))
+    let decoded = percent_decode(rest);
+    // `file:///D:/a.sh` 去掉 scheme 后是 `/D:/a.sh`。这个字符串当 cwd
+    // 传给 CreateProcess 会失败，格式化进程起不来。
+    #[cfg(windows)]
+    let decoded = strip_drive_slash(decoded);
+    let path = PathBuf::from(decoded);
+    (!path.as_os_str().is_empty()).then_some(path)
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && bytes[i + 1].is_ascii_hexdigit()
+            && bytes[i + 2].is_ascii_hexdigit()
+        {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).expect("two hex bytes");
+            out.push(u8::from_str_radix(hex, 16).expect("hex digit"));
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out)
+        .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned())
+}
+
+#[cfg(windows)]
+fn strip_drive_slash(path: String) -> String {
+    let b = path.as_bytes();
+    if b.len() >= 3 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b':' {
+        path[1..].to_string()
+    } else {
+        path
+    }
 }
 
 pub fn content_root(file: &Path, workspace: &Path) -> Option<PathBuf> {
@@ -879,6 +917,22 @@ fn fold_completion(upstream: Value, tags: &Value) -> Value {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn file_uri_posix_path() {
+        let path = uri_to_path("file:///tmp/a.sh").unwrap();
+        assert_eq!(path, PathBuf::from("/tmp/a.sh"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn file_uri_windows_drive() {
+        let path = uri_to_path("file:///D:/UserData/Temp/a.sh").unwrap();
+        assert_eq!(path, PathBuf::from(r"D:\UserData\Temp\a.sh"));
+        let encoded = uri_to_path("file://localhost/D%3A/Program%20Files/a.sh").unwrap();
+        assert_eq!(encoded, PathBuf::from(r"D:\Program Files\a.sh"));
+        assert_eq!(uri_to_path("file:///t.sh").unwrap(), PathBuf::from("/t.sh"));
+    }
 
     #[test]
     fn parse_json_lines() {

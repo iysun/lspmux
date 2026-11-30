@@ -56,7 +56,7 @@ Universal Ctags 是本机依赖，只在建索引 / 增量更新时调用。inst
 
 用户配置与安装目录：
 
-- Windows：`%AppData%\lspmux\config.toml`，包放在 `%AppData%\lspmux\pkg\<name>\<version>\`
+- Windows：`%AppData%\lspmux\config\config.toml`，包放在 `%AppData%\lspmux\pkg\<name>\<version>\`
 - 其它：`$XDG_CONFIG_HOME/lspmux`（缺省 `~/.config/lspmux`），包放在同目录的 `pkg/`
 
 ```toml

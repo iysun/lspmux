@@ -127,6 +127,62 @@ async fn handshake(client: &mut Client) -> Value {
 }
 
 #[tokio::test]
+async fn editor_config_registers_server() {
+    let fake = fake();
+    let mut c = start(Config::default()).await;
+    c.send(&Rpc::request(
+        RequestId::Number(1),
+        "initialize",
+        json!({
+            "capabilities": {},
+            "processId": null,
+            "rootUri": null,
+            "initializationOptions": {
+                "config": {
+                    "language": [{ "id": "html", "servers": ["html"] }],
+                    "server": [{
+                        "name": "html",
+                        "argv": [fake, "--name", "html", "--definition-uri", "file:///from/editor"]
+                    }]
+                }
+            }
+        }),
+    ))
+    .await;
+    c.recv_until(|m| m.is_response() && m.id() == Some(RequestId::Number(1)))
+        .await;
+    c.send(&Rpc::notify("initialized", json!({}))).await;
+    c.send(&Rpc::notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": "file:///t.html",
+                "languageId": "html",
+                "version": 1,
+                "text": "<x>"
+            }
+        }),
+    ))
+    .await;
+    c.send(&Rpc::request(
+        RequestId::Number(2),
+        "textDocument/definition",
+        json!({
+            "textDocument": { "uri": "file:///t.html" },
+            "position": { "line": 0, "character": 0 }
+        }),
+    ))
+    .await;
+    let resp = c
+        .recv_until(|m| m.is_response() && m.id() == Some(RequestId::Number(2)))
+        .await;
+    assert_eq!(
+        resp.result().unwrap()[0]["uri"].as_str(),
+        Some("file:///from/editor")
+    );
+}
+
+#[tokio::test]
 async fn initialize_answers_before_upstreams() {
     let mut c = start(html_pair()).await;
     let result = handshake(&mut c).await;

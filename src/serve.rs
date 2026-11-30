@@ -528,6 +528,15 @@ impl Session {
     }
 
     fn begin_initialize(&mut self, id: RequestId, params: Value) {
+        // 编辑器配置先叠上，工作区 lspmux.toml 后盖过。
+        if let Some(raw) = params.pointer("/initializationOptions/config") {
+            if !raw.is_null() {
+                match crate::config::Config::from_value(raw) {
+                    Ok(extra) => self.config.overlay(extra),
+                    Err(err) => tracing::warn!(%err, "editor config"),
+                }
+            }
+        }
         if let Some(root) = workspace_root(&params) {
             self.config.overlay_workspace(&root);
             if self.config.ctags.enable {
@@ -611,7 +620,7 @@ impl Session {
         tokio::spawn(async move {
             let result = match crate::format::run(&argv, &text, file.as_deref()).await {
                 Ok(formatted) => Ok(crate::format::whole_file_edits(&text, &formatted)),
-                Err(err) => Err(format!("[lspmux] {err}")),
+                Err(err) => Err(format!("[lspmux] {err:#}")),
             };
             let _ = tx.send(Event::FormatDone { id, result });
         });
@@ -1399,7 +1408,9 @@ fn prepare_init_params(params: &Value) -> Value {
     let mut p = params.clone();
     if let Some(opts) = p.pointer_mut("/initializationOptions") {
         if let Some(obj) = opts.as_object_mut() {
+            // 这两项是给 mux 的，留在这里会原样进上游的 initialize。
             obj.remove("autoIndex");
+            obj.remove("config");
         }
     }
     // eglot 声明 textDocument.diagnostic（pull），但 lspmux 不对编辑器公布
