@@ -1,20 +1,20 @@
 ;;; lspmux-async.el --- Emacs 异步补全菜单 -*- lexical-binding: t; -*-
 
 ;; 跟协议放在同一仓库：通知格式变了就一起改。
-;; 只发通知，沿用 eglot 已经拉起的进程。再起一份 lspmux 会把同一批上游开两遍。
+;; 使用 lspmux-client 已经拉起的进程，不另起一份。
 
 (require 'cl-lib)
 (require 'subr-x)
+(require 'lspmux-client)
 
-(declare-function eglot-current-server "eglot")
-(declare-function eglot--TextDocumentIdentifier "eglot")
-(declare-function eglot--pos-to-lsp-position "eglot")
-(declare-function eglot-range-region "eglot")
-(declare-function eglot-uri-to-path "eglot")
-(declare-function eglot--lsp-position-to-point "eglot")
-(declare-function eglot--signal-textDocument/didChange "eglot")
-(declare-function jsonrpc-notify "jsonrpc")
-(declare-function jsonrpc-async-request "jsonrpc")
+(declare-function lspmux-client-current-connection "lspmux-client")
+(declare-function lspmux-client-current-uri "lspmux-client")
+(declare-function lspmux-client-pos-to-lsp-position "lspmux-client")
+(declare-function lspmux-client-range-region "lspmux-client")
+(declare-function lspmux-client-uri-to-path "lspmux-client")
+(declare-function lspmux-client-lsp-position-to-point "lspmux-client")
+(declare-function lspmux-client-notify "lspmux-client")
+(declare-function lspmux-client-async-request "lspmux-client")
 (declare-function posframe-show "posframe")
 (declare-function posframe-hide "posframe")
 (declare-function posframe-poshandler-point-bottom-left-corner "posframe")
@@ -113,11 +113,11 @@
 (defvar-local lspmux-async--closed-tick 0)
 
 (defun lspmux-async--server ()
-  (and (fboundp 'eglot-current-server) (eglot-current-server)))
+  (lspmux-client-current-connection))
 
 (defun lspmux-async--notify (method params)
   (when-let* ((server (lspmux-async--server)))
-    (jsonrpc-notify server method params)))
+    (lspmux-client-notify server method params)))
 
 (defun lspmux-async--remember (kind tick)
   (when-let* ((server (lspmux-async--server)))
@@ -131,8 +131,7 @@
     (and (buffer-live-p buf) buf)))
 
 (defun lspmux-async--uri ()
-  ;; 与 eglot 发给同一条连接的 didChange 用同一套 URI / UTF-16。
-  (plist-get (eglot--TextDocumentIdentifier) :uri))
+  (lspmux-client-current-uri))
 
 (defun lspmux-async--prefix ()
   (let ((bounds (bounds-of-thing-at-point 'symbol)))
@@ -534,7 +533,7 @@
         (lspmux-async--notify
          :lspmux/complete
          (list :uri (lspmux-async--uri)
-               :position (eglot--pos-to-lsp-position)
+               :position (lspmux-client-pos-to-lsp-position)
                :tick lspmux-async--complete-tick
                :prefix prefix))))))
 
@@ -603,7 +602,7 @@
         (mapcar
          (lambda (edit)
            (when-let* ((range (lspmux-async--edit-range edit)))
-             (let ((bounds (eglot-range-region range 'markers)))
+             (let ((bounds (lspmux-client-range-region range 'markers)))
                (list (or (plist-get edit :newText) "")
                      (car bounds) (cdr bounds)))))
          (lspmux-async--list (plist-get item :additionalTextEdits)))))
@@ -624,7 +623,7 @@
     (when-let* ((server (lspmux-async--server)))
       (let ((args (lspmux-async--list (plist-get command :arguments)))
             (origin (plist-get command :lspmuxServer)))
-        (jsonrpc-async-request
+        (lspmux-client-async-request
          server :workspace/executeCommand
          (append (list :command (plist-get command :command))
                  (and origin (list :lspmuxServer origin))
@@ -651,7 +650,7 @@
        ((lspmux-async--covers-prefix-p text prefix)
         (delete-region start (point)))
        (range
-        (pcase-let ((`(,beg . ,end) (eglot-range-region range)))
+        (pcase-let ((`(,beg . ,end) (lspmux-client-range-region range)))
           (when (< end (point))
             (setq end (point)))
           (delete-region beg end)
@@ -666,9 +665,6 @@
       (when extra
         (save-excursion
           (lspmux-async--apply-edits extra))))
-    (when (and (fboundp 'eglot--signal-textDocument/didChange)
-               (lspmux-async--server))
-      (eglot--signal-textDocument/didChange))
     (lspmux-async--run-command (plist-get item :command))))
 
 (defun lspmux-async-next ()
@@ -815,7 +811,7 @@
   (lspmux-async--remember 'hover lspmux-async--hover-tick)
   (lspmux-async--notify :lspmux/hover
                          (list :uri (lspmux-async--uri)
-                               :position (eglot--pos-to-lsp-position)
+                               :position (lspmux-client-pos-to-lsp-position)
                                :tick lspmux-async--hover-tick)))
 
 (defun lspmux-async--apply-hover (contents)
@@ -834,8 +830,8 @@
     (unless (and uri start)
       (user-error "没有定义"))
     (xref-push-marker-stack)
-    (find-file (eglot-uri-to-path uri))
-    (goto-char (eglot--lsp-position-to-point start))))
+    (find-file (lspmux-client-uri-to-path uri))
+    (goto-char (lspmux-client-lsp-position-to-point start))))
 
 (defun lspmux-async--location-label (loc)
   (let* ((uri (or (plist-get loc :uri) (plist-get loc :targetUri)))
@@ -843,7 +839,7 @@
                     (plist-get loc :targetSelectionRange)
                     (plist-get loc :targetRange)))
          (line (1+ (or (plist-get (plist-get range :start) :line) 0)))
-         (path (and uri (ignore-errors (eglot-uri-to-path uri)))))
+         (path (and uri (ignore-errors (lspmux-client-uri-to-path uri)))))
     (if path (format "%s:%d" (file-name-nondirectory path) line)
       (or uri ""))))
 
@@ -868,7 +864,7 @@
                     (plist-get loc :targetRange)))
          (start (plist-get range :start)))
     (when (and uri start)
-      (when-let* ((path (ignore-errors (eglot-uri-to-path uri))))
+      (when-let* ((path (ignore-errors (lspmux-client-uri-to-path uri))))
         (let ((line (1+ (or (plist-get start :line) 0)))
               (column (or (plist-get start :character) 0)))
           (xref-make (lspmux-async--location-label loc)
@@ -893,7 +889,7 @@
     (lspmux-async--notify
      method
      (append (list :uri (lspmux-async--uri)
-                   :position (eglot--pos-to-lsp-position)
+                   :position (lspmux-client-pos-to-lsp-position)
                    :tick tick)
              extra))))
 
@@ -963,8 +959,8 @@
     (evil-normalize-keymaps)))
 
 (define-minor-mode lspmux-async-mode
-  "补全菜单。有 eglot 时 LSP 候选走通知；本地词来自 `lspmux-async-local-capfs'。
-诊断仍走 eglot 收到的 publishDiagnostics，由 flymake 在空闲时画。"
+  "补全菜单。有 lspmux 连接时 LSP 候选走通知；本地词来自 `lspmux-async-local-capfs'。
+诊断由 lspmux-client 收到的 publishDiagnostics 交给 flymake。"
   :lighter ""
   :keymap (let ((map (make-sparse-keymap)))
             (define-key map (kbd "C-M-i") #'lspmux-async-complete)
@@ -975,6 +971,10 @@
             (define-key map (kbd "C-c l i") #'lspmux-async-implementation)
             (define-key map (kbd "C-c l c") #'lspmux-async-declaration)
             (define-key map (kbd "C-c l s") #'lspmux-async-signature-help)
+            (define-key map (kbd "C-c l a") #'lspmux-client-code-action)
+            (define-key map (kbd "C-c l R") #'lspmux-client-rename)
+            (define-key map (kbd "C-c l f") #'lspmux-client-format-buffer)
+            (define-key map (kbd "C-c l F") #'lspmux-client-format-region)
             (define-key map (kbd "C-c l n") #'lspmux-async-diagnostic-next)
             (define-key map (kbd "C-c l p") #'lspmux-async-diagnostic-prev)
             (define-key map (kbd "C-c l l") #'lspmux-async-diagnostic-list)
@@ -1019,70 +1019,67 @@
     (with-current-buffer buf
       (funcall fn))))
 
-(with-eval-after-load 'eglot
-  (cl-defmethod eglot-handle-notification
-    (server (_method (eql lspmux/completion)) &key tick items &allow-other-keys)
-    (lspmux-async--deliver
-     server 'complete tick
-     (lambda ()
-       (when (eq tick lspmux-async--complete-tick)
-         (lspmux-async--apply-items items)))))
+(defun lspmux-async--on-notification (server method params)
+  (pcase method
+    ('lspmux/completion
+     (let ((tick (plist-get params :tick)))
+       (lspmux-async--deliver
+        server 'complete tick
+        (lambda ()
+          (when (eq tick lspmux-async--complete-tick)
+            (lspmux-async--apply-items (plist-get params :items)))))))
+    ('lspmux/hoverResult
+     (let ((tick (plist-get params :tick)))
+       (lspmux-async--deliver
+        server 'hover tick
+        (lambda ()
+          (when (eq tick lspmux-async--hover-tick)
+            (lspmux-async--apply-hover (plist-get params :contents)))))))
+    ('lspmux/definitionResult
+     (let ((tick (plist-get params :tick)))
+       (lspmux-async--deliver
+        server 'definition tick
+        (lambda ()
+          (when (eq tick lspmux-async--definition-tick)
+            (lspmux-async--apply-definition (plist-get params :locations)))))))
+    ('lspmux/referencesResult
+     (let ((tick (plist-get params :tick)))
+       (lspmux-async--deliver
+        server 'references tick
+        (lambda ()
+          (when (eq tick lspmux-async--references-tick)
+            (lspmux-async--apply-references (plist-get params :locations)))))))
+    ('lspmux/typeDefinitionResult
+     (let ((tick (plist-get params :tick)))
+       (lspmux-async--deliver
+        server 'type-definition tick
+        (lambda ()
+          (when (eq tick lspmux-async--type-definition-tick)
+            (lspmux-async--apply-definition (plist-get params :locations)))))))
+    ('lspmux/implementationResult
+     (let ((tick (plist-get params :tick)))
+       (lspmux-async--deliver
+        server 'implementation tick
+        (lambda ()
+          (when (eq tick lspmux-async--implementation-tick)
+            (lspmux-async--apply-definition (plist-get params :locations)))))))
+    ('lspmux/declarationResult
+     (let ((tick (plist-get params :tick)))
+       (lspmux-async--deliver
+        server 'declaration tick
+        (lambda ()
+          (when (eq tick lspmux-async--declaration-tick)
+            (lspmux-async--apply-definition (plist-get params :locations)))))))
+    ('lspmux/resolveResult
+     (let ((tick (plist-get params :tick)))
+       (lspmux-async--deliver
+        server 'resolve tick
+        (lambda ()
+          (when (eq tick lspmux-async--resolve-tick)
+            (lspmux-async--apply-resolve (plist-get params :item)))))))))
 
-  (cl-defmethod eglot-handle-notification
-    (server (_method (eql lspmux/hoverResult)) &key tick contents &allow-other-keys)
-    (lspmux-async--deliver
-     server 'hover tick
-     (lambda ()
-       (when (eq tick lspmux-async--hover-tick)
-         (lspmux-async--apply-hover contents)))))
-
-  (cl-defmethod eglot-handle-notification
-    (server (_method (eql lspmux/definitionResult)) &key tick locations &allow-other-keys)
-    (lspmux-async--deliver
-     server 'definition tick
-     (lambda ()
-       (when (eq tick lspmux-async--definition-tick)
-         (lspmux-async--apply-definition locations)))))
-
-  (cl-defmethod eglot-handle-notification
-    (server (_method (eql lspmux/referencesResult)) &key tick locations &allow-other-keys)
-    (lspmux-async--deliver
-     server 'references tick
-     (lambda ()
-       (when (eq tick lspmux-async--references-tick)
-         (lspmux-async--apply-references locations)))))
-
-  (cl-defmethod eglot-handle-notification
-    (server (_method (eql lspmux/typeDefinitionResult)) &key tick locations &allow-other-keys)
-    (lspmux-async--deliver
-     server 'type-definition tick
-     (lambda ()
-       (when (eq tick lspmux-async--type-definition-tick)
-         (lspmux-async--apply-definition locations)))))
-
-  (cl-defmethod eglot-handle-notification
-    (server (_method (eql lspmux/implementationResult)) &key tick locations &allow-other-keys)
-    (lspmux-async--deliver
-     server 'implementation tick
-     (lambda ()
-       (when (eq tick lspmux-async--implementation-tick)
-         (lspmux-async--apply-definition locations)))))
-
-  (cl-defmethod eglot-handle-notification
-    (server (_method (eql lspmux/declarationResult)) &key tick locations &allow-other-keys)
-    (lspmux-async--deliver
-     server 'declaration tick
-     (lambda ()
-       (when (eq tick lspmux-async--declaration-tick)
-         (lspmux-async--apply-definition locations)))))
-
-  (cl-defmethod eglot-handle-notification
-    (server (_method (eql lspmux/resolveResult)) &key tick item &allow-other-keys)
-    (lspmux-async--deliver
-     server 'resolve tick
-     (lambda ()
-       (when (eq tick lspmux-async--resolve-tick)
-         (lspmux-async--apply-resolve item))))))
+(add-hook 'lspmux-client-notification-functions
+          #'lspmux-async--on-notification)
 
 (provide 'lspmux-async)
 ;;; lspmux-async.el ends here

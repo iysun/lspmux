@@ -32,7 +32,7 @@
 
 ### T1b — 全部语言懒启动
 
-initialize 立刻应答。内置表覆盖 c/cpp/python/js/ts/html/css/go/rust。Emacs 的 `eglot-server-programs` 只指向 `lspmux`。
+initialize 立刻应答。内置表覆盖 c/cpp/python/js/ts/html/css/go/rust。Emacs 客户端只指向 `lspmux`（后来换成 `lspmux-client`）。
 
 ### T3 — 符号索引换掉 citre
 
@@ -44,11 +44,15 @@ initialize 立刻应答。内置表覆盖 c/cpp/python/js/ts/html/css/go/rust。
 
 ### T5 — 异步通知
 
-`lspmux/complete`、`cancel`、`hover`、`definition`、`resolve` 进，对应结果通知出，带 `tick`。补全 300ms 到点推已有项。Emacs 客户端是 `emacs/lspmux-async.el`，挂在 eglot 已经拉起的进程上。
+`lspmux/complete`、`cancel`、`hover`、`definition`、`resolve` 进，对应结果通知出，带 `tick`。补全 300ms 到点推已有项。Emacs 客户端是 `emacs/lspmux-async.el`，现在挂在 `lspmux-client` 已经拉起的进程上。
 
 ### T6 — 补全项、文档、签名、导航
 
-补全保留 `additionalTextEdits` 和 `command`，多上游按 `sortText` 排。菜单旁加文档面板，resolve 回来刷新。菜单默认不选中候选，`RET` 在未选中时换行、选中后才接受。合成能力公布 signature help，走 eglot 的异步 eldoc。新增 `lspmux/references`、`typeDefinition`、`implementation`、`declaration` 通知，Emacs 端接 xref 和跳转命令；诊断用 flymake 的 next/prev/list 包装。
+补全保留 `additionalTextEdits` 和 `command`，多上游按 `sortText` 排。菜单旁加文档面板，resolve 回来刷新。菜单默认不选中候选，`RET` 在未选中时换行、选中后才接受。合成能力公布 signature help，走客户端的异步 eldoc。新增 `lspmux/references`、`typeDefinition`、`implementation`、`declaration` 通知，Emacs 端接 xref 和跳转命令；诊断用 flymake 的 next/prev/list 包装。
+
+### T8 — 自有 Emacs 客户端
+
+`emacs/lspmux-client.el` 直接拉起 lspmux，管项目连接、initialize、文档增量同步、诊断、workspace 请求、rename / code action / formatting / WorkspaceEdit。`lspmux-async.el` 不再依赖 eglot，改用 `lspmux-client` 的连接和通知。配置不再加载 eglot。
 
 ### T7 — tags 手动生成与缓存增量更新
 

@@ -25,7 +25,12 @@
 | REQ-DIAG-PUSH | MUST | 转给上游的 initialize 去掉 `textDocument.diagnostic`。mux 不向编辑器公布 pull diagnostics。 |
 | REQ-SIGNATURE | MUST | 合成能力公布 `signatureHelpProvider`。`textDocument/signatureHelp` 发给声明了该能力的全部上游，取第一个非空结果；多上游上限 3 秒。 |
 | REQ-TESTS | MUST | 帧、合并、转发、配置叠层、Windows 启动解析有自动测试。转发测试用假上游，不依赖本机语言服务器，不启动 Emacs。 |
-| REQ-EGLOT | MUST | Emacs 所有 eglot 托管 mode 只连 `lspmux`。菜单只在 `emacs/lspmux-async.el`，配置仓库加载这一份，不另写一份。 |
+| REQ-CLIENT | MUST | Emacs 客户端直接拉起 `lspmux`，不依赖 eglot。连接按项目根复用；菜单在 `emacs/lspmux-async.el`，连接、文档同步和诊断在 `emacs/lspmux-client.el`。 |
+| REQ-CLIENT-SYNC | MUST | 客户端发 `initialize` / `initialized`，之后按 `didOpen` / `didChange` / `didSave` / `didClose` 同步。`didChange` 用 UTF-16 增量范围。 |
+| REQ-CLIENT-REQUESTS | MUST | 客户端回答 `workspace/configuration`（未配置的 section 回 `{}` 而不是 null）、`workspace/applyEdit`、`workspace/workspaceFolders`；未知服务器请求回空。 |
+| REQ-CLIENT-EDIT | MUST | rename、code action、formatting、rangeFormatting 和服务器发来的 WorkspaceEdit 都由客户端应用；文本编辑按倒序落点。 |
+| REQ-CLIENT-DIAG | MUST | `publishDiagnostics` 按 URI 存在 workspace 里，交给 flymake；诊断不阻塞按键。 |
+| REQ-EGLOT | — | 废弃，由 REQ-CLIENT 替代。 |
 | REQ-DIAG-NAV | SHOULD | Emacs 提供 flymake 诊断的下一条、上一条、列表包装命令；诊断来源仍是 `publishDiagnostics`。 |
 
 ## 配置

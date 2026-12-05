@@ -1010,7 +1010,10 @@ impl Session {
             self.next_stash += 1;
             self.stash.insert(stash_id, (server.to_string(), orig));
             item["data"] = json!({ "lspmux": { "id": stash_id } });
-            if method == "textDocument/completion" {
+            if matches!(
+                method,
+                "textDocument/completion" | "textDocument/codeAction"
+            ) {
                 if let Some(command) = item.get_mut("command").and_then(Value::as_object_mut) {
                     command.insert("lspmuxServer".into(), json!(server));
                 }

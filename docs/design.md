@@ -2,7 +2,9 @@
 
 lspmux 是一个进程。对编辑器它是单个 stdio 语言服务器，对上游它是客户端。实现语言是 Rust。
 
-编辑器（现在是 Emacs eglot）一个 buffer 只能挂一个 server。lspmux 占住这一条连接，按 `languageId` 懒启动零个或多个上游，把结果合并后再交回编辑器。符号索引和 argv 格式化是另外两路来源，和上游并列，不靠再起一个语言服务器。
+编辑器一个 buffer 只能挂一个 server。lspmux 占住这一条连接，按 `languageId` 懒启动零个或多个上游，把结果合并后再交回编辑器。符号索引和 argv 格式化是另外两路来源，和上游并列，不靠再起一个语言服务器。
+
+Emacs 侧是 [emacs/lspmux-client.el](../emacs/lspmux-client.el)：自己拉起 lspmux、管连接和文档同步、收诊断，再交给 flymake。补全、hover、定义、引用等走 [emacs/lspmux-async.el](../emacs/lspmux-async.el) 的通知。
 
 本文只写**现在的行为**。配置怎么写见 [README.md](../README.md)。需求编号见 [requirements.md](./requirements.md)。还没做的见 [TASKS.md](../TASKS.md)。
 
@@ -24,7 +26,7 @@ flowchart LR
 - `format` argv：stdin 进全文，stdout 出结果。配了就盖过该语言上游自己的格式化。
 - 两条补全/跳转链路都在：标准请求-应答，以及 `lspmux/*` 通知。Emacs 菜单走通知，避免在主线程上等待。
 - 补全项保留 `additionalTextEdits` 和 `command`；`command` 另加 `lspmuxServer` 标记。多上游补全按 `sortText` 排，没有 `sortText` 时用 `label`。编辑器负责落编辑和执行 command。
-- signature help 走标准 LSP 请求，合成能力里公布；eglot 用异步 eldoc 显示。
+- signature help 走标准 LSP 请求，合成能力里公布；Emacs 客户端用异步 eldoc 显示。
 - Windows 上把 argv 收成 `CreateProcess` 能启动的程序（PATHEXT、shebang）。Linux 交给内核。
 
 ## 不做什么
@@ -120,7 +122,7 @@ Windows 上 `CreateProcess` 不查 `PATHEXT`，也不认 shebang。拉起前先�
 
 除补全外，多上游请求的聚合上限是 3 秒，超时带着已经拿到的结果返回。
 
-诊断只来自上游的 `textDocument/publishDiagnostics`。同一 URI 按上游保留最近一次，合并后再转给编辑器；`source` 为空则填上游名。tags 不产生诊断。转给上游的 `initialize` 去掉编辑器的 `textDocument.diagnostic`：mux 不向编辑器公布 pull diagnostics。上游若看到这项，会改发 `workspace/diagnostic/refresh`，eglot 不处理，打开文件之后的新错误就不再出现。
+诊断只来自上游的 `textDocument/publishDiagnostics`。同一 URI 按上游保留最近一次，合并后再转给编辑器；`source` 为空则填上游名。tags 不产生诊断。转给上游的 `initialize` 去掉编辑器的 `textDocument.diagnostic`：mux 不向编辑器公布 pull diagnostics。上游若看到这项，会改发 `workspace/diagnostic/refresh`；客户端现在能接住这个请求，但诊断仍以 push 为准。
 
 `$/cancelRequest` 只发给已经收到原请求的上游。进度 token 加上游名前缀再给编辑器，避免两路撞 token。
 
@@ -197,6 +199,8 @@ Emacs 客户端是 [emacs/lspmux-async.el](../emacs/lspmux-async.el)。进程不
 
 ## 和编辑器的边界
 
-lspmux 选择上游、合并、索引、格式化。编辑器选择哪个 buffer 连上这个进程，以及怎么画菜单、怎么跳转。eglot 的 `eglot-server-programs` 只负责拉起名为 `lspmux` 的进程。
+lspmux 选择上游、合并、索引、格式化。编辑器选择哪个 buffer 连上这个进程，以及怎么画菜单、怎么跳转。
 
-Emacs 的导航入口：`gd` / `M-.` 定义，`gD` 类型定义，`gR` / `M-?` 引用，`C-c l t` 类型定义，`C-c l i` 实现，`C-c l c` 声明。引用结果交给 xref 列表。诊断仍由 flymake 管，`C-c l n` / `p` / `l` 是跳转和列表的包装。signature help 由 eglot 的 eldoc 异步请求，`C-c l s` 可手动刷新；lspmux 只负责路由和合并。
+Emacs 客户端直接拉起 `lspmux`，不再经过 eglot。连接按项目根复用；`initialize` 后由客户端发 `didOpen` / `didChange` / `didSave` / `didClose`，并处理 `workspace/configuration`、`workspace/applyEdit`、`workspace/workspaceFolders` 等服务器请求。诊断存到 workspace，再交给 flymake。
+
+Emacs 的导航入口：`gd` / `M-.` 定义，`gD` 类型定义，`gR` / `M-?` 引用，`C-c l t` 类型定义，`C-c l i` 实现，`C-c l c` 声明。引用结果交给 xref 列表。诊断由 flymake 管，`C-c l n` / `p` / `l` 是跳转和列表的包装。signature help 由客户端的异步 eldoc 请求，`C-c l s` 可手动刷新。`C-c l a` code action，`C-c l R` rename，`C-c l f` / `F` 格式化 buffer / region。
