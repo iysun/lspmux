@@ -1510,11 +1510,14 @@
      (lambda (edits)
        (when (buffer-live-p buffer)
          (with-current-buffer buffer
-           (if (and edits (> (length edits) 0))
-               (progn
-                 (lspmux-client--apply-text-edits buffer edits)
-                 (message "格式化完成"))
-             (message "没有格式化编辑")))))
+           (cond
+            ((not (or (vectorp edits) (listp edits)))
+             (message "没有格式化结果"))
+            ((> (length edits) 0)
+             (lspmux-client--apply-text-edits buffer edits)
+             (message "格式化完成"))
+            (t
+             (message "格式化完成（无需修改）"))))))
      :error-fn
      (lambda (&rest args)
        (message "格式化失败: %s" args))
