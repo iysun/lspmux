@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::Result;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use tokio::io::{AsyncBufRead, AsyncWrite};
 use tokio::sync::mpsc;
 
@@ -11,10 +11,10 @@ use crate::config::Config;
 use crate::document::Document;
 use crate::embed::{self, RegionKind};
 use crate::merge::{
-    PayloadItem, empty_result, flatten_snippets, merge_responses, prefix_progress_token,
-    split_progress_token, sync_kind,
+    empty_result, flatten_snippets, merge_responses, prefix_progress_token, split_progress_token,
+    sync_kind, PayloadItem,
 };
-use crate::route::{Route, cap_enabled, is_doc_sync, route_request};
+use crate::route::{cap_enabled, is_doc_sync, route_request, Route};
 use crate::rpc::{RequestId, Rpc};
 use crate::stdio::{read_message, write_message};
 use crate::tags::{self, Index};
@@ -41,6 +41,10 @@ enum AsyncKind {
     Complete,
     Hover,
     Definition,
+    References,
+    TypeDefinition,
+    Implementation,
+    Declaration,
     Resolve,
 }
 
@@ -48,6 +52,7 @@ struct AsyncCall {
     tick: i64,
     kind: AsyncKind,
     prefix: String,
+    origin: Option<String>,
 }
 
 struct Upstream {
@@ -257,6 +262,19 @@ impl Session {
                 }
             }
             "workspace/executeCommand" => {
+                let origin = params
+                    .get("lspmuxServer")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                if let Some(obj) = params.as_object_mut() {
+                    obj.remove("lspmuxServer");
+                }
+                if let Some(server) = origin {
+                    if self.upstreams.contains_key(&server) {
+                        self.dispatch(id, method, params, vec![server], None);
+                        return;
+                    }
+                }
                 if let Some(cmd) = params.get("command").and_then(Value::as_str) {
                     if let Some(server) = self.commands.get(cmd).cloned() {
                         self.dispatch(id, method, params, vec![server], None);
@@ -312,6 +330,26 @@ impl Session {
             "lspmux/hover" => self.on_async_nav(AsyncKind::Hover, "textDocument/hover", params),
             "lspmux/definition" => {
                 self.on_async_nav(AsyncKind::Definition, "textDocument/definition", params);
+            }
+            "lspmux/references" => {
+                self.on_async_nav(AsyncKind::References, "textDocument/references", params);
+            }
+            "lspmux/typeDefinition" => {
+                self.on_async_nav(
+                    AsyncKind::TypeDefinition,
+                    "textDocument/typeDefinition",
+                    params,
+                );
+            }
+            "lspmux/implementation" => {
+                self.on_async_nav(
+                    AsyncKind::Implementation,
+                    "textDocument/implementation",
+                    params,
+                );
+            }
+            "lspmux/declaration" => {
+                self.on_async_nav(AsyncKind::Declaration, "textDocument/declaration", params);
             }
             "lspmux/resolve" => self.on_async_resolve(params),
             "window/workDoneProgress/cancel" => {
@@ -972,6 +1010,11 @@ impl Session {
             self.next_stash += 1;
             self.stash.insert(stash_id, (server.to_string(), orig));
             item["data"] = json!({ "lspmux": { "id": stash_id } });
+            if method == "textDocument/completion" {
+                if let Some(command) = item.get_mut("command").and_then(Value::as_object_mut) {
+                    command.insert("lspmuxServer".into(), json!(server));
+                }
+            }
         }
     }
 
@@ -1088,8 +1131,18 @@ impl Session {
         let names = names.unwrap_or_else(|| self.route_names(method, &params));
         let id = RequestId::String(format!("lspmux-async-{}", self.next_async));
         self.next_async += 1;
-        self.async_calls
-            .insert(id.clone(), AsyncCall { tick, kind, prefix });
+        let origin = (kind == AsyncKind::Resolve)
+            .then(|| names.first().cloned())
+            .flatten();
+        self.async_calls.insert(
+            id.clone(),
+            AsyncCall {
+                tick,
+                kind,
+                prefix,
+                origin,
+            },
+        );
         if kind == AsyncKind::Complete {
             self.active_complete = Some(id.clone());
         }
@@ -1192,14 +1245,19 @@ impl Session {
         tags: Option<&Value>,
         force_incomplete: bool,
     ) {
-        let (tick, kind, prefix) = {
+        let (tick, kind, prefix, origin) = {
             let Some(call) = self.async_calls.get(id) else {
                 return;
             };
             if call.kind == AsyncKind::Complete && self.active_complete.as_ref() != Some(id) {
                 return;
             }
-            (call.tick, call.kind, call.prefix.clone())
+            (
+                call.tick,
+                call.kind,
+                call.prefix.clone(),
+                call.origin.clone(),
+            )
         };
         let mut payload = {
             let mut merged = merge_responses(method, parts);
@@ -1208,6 +1266,14 @@ impl Session {
             }
             merged.payload
         };
+        if kind == AsyncKind::Resolve {
+            if let (Some(origin), Some(command)) = (
+                origin.as_ref(),
+                payload.get_mut("command").and_then(Value::as_object_mut),
+            ) {
+                command.insert("lspmuxServer".into(), json!(origin));
+            }
+        }
         let note = match kind {
             AsyncKind::Complete => {
                 if force_incomplete {
@@ -1237,16 +1303,25 @@ impl Session {
                     json!({ "tick": tick, "contents": contents }),
                 )
             }
-            AsyncKind::Definition => {
+            AsyncKind::Definition
+            | AsyncKind::References
+            | AsyncKind::TypeDefinition
+            | AsyncKind::Implementation
+            | AsyncKind::Declaration => {
                 let locations = match &payload {
                     Value::Array(_) => payload,
                     Value::Object(_) => json!([payload]),
                     _ => json!([]),
                 };
-                Rpc::notify(
-                    "lspmux/definitionResult",
-                    json!({ "tick": tick, "locations": locations }),
-                )
+                let method = match kind {
+                    AsyncKind::Definition => "lspmux/definitionResult",
+                    AsyncKind::References => "lspmux/referencesResult",
+                    AsyncKind::TypeDefinition => "lspmux/typeDefinitionResult",
+                    AsyncKind::Implementation => "lspmux/implementationResult",
+                    AsyncKind::Declaration => "lspmux/declarationResult",
+                    _ => unreachable!(),
+                };
+                Rpc::notify(method, json!({ "tick": tick, "locations": locations }))
             }
             AsyncKind::Resolve => Rpc::notify(
                 "lspmux/resolveResult",
@@ -1355,14 +1430,23 @@ fn lsp_position_params(params: &Value) -> Value {
         .get("position")
         .cloned()
         .unwrap_or_else(|| json!({ "line": 0, "character": 0 }));
-    json!({
+    let mut out = json!({
         "textDocument": { "uri": uri },
         "position": position,
-    })
+    });
+    if let Some(context) = params.get("context") {
+        out["context"] = context.clone();
+    }
+    out
 }
 
 fn strip_editor_marker(item: &mut Value) {
-    item.as_object_mut().map(|o| o.remove("lspmuxSource"));
+    if let Some(obj) = item.as_object_mut() {
+        obj.remove("lspmuxSource");
+    }
+    if let Some(command) = item.get_mut("command").and_then(Value::as_object_mut) {
+        command.remove("lspmuxServer");
+    }
 }
 
 fn filter_prefix(payload: &mut Value, prefix: &str) {
@@ -1501,7 +1585,13 @@ fn synthetic_initialize() -> Value {
             "textDocumentSync": { "openClose": true, "change": 2 },
             "hoverProvider": true,
             "definitionProvider": true,
+            "typeDefinitionProvider": true,
+            "implementationProvider": true,
+            "declarationProvider": true,
             "referencesProvider": true,
+            "signatureHelpProvider": {
+                "triggerCharacters": ["(", ","]
+            },
             "documentSymbolProvider": true,
             "documentHighlightProvider": true,
             "codeActionProvider": true,

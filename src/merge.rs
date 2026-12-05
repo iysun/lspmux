@@ -1,4 +1,4 @@
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 use crate::rpc::Rpc;
 
@@ -41,6 +41,7 @@ pub fn merge_responses(method: &str, items: &[PayloadItem]) -> RpcMerge {
         | "textDocument/documentHighlight" => merge_locations(ok.as_slice()),
         "textDocument/hover" => merge_hovers(ok.as_slice()),
         "textDocument/completion" => merge_completions(ok.as_slice()),
+        "textDocument/signatureHelp" => merge_signature_help(ok.as_slice()),
         "textDocument/codeAction" | "workspace/symbol" => concat_arrays(ok.as_slice()),
         "textDocument/documentSymbol" => first_non_empty_symbols(ok.as_slice()),
         "shutdown" => Value::Null,
@@ -98,6 +99,8 @@ fn payload_is_empty(v: &Value) -> bool {
                 items.as_array().is_some_and(Vec::is_empty) && o.get("contents").is_none()
             } else if let Some(contents) = o.get("contents") {
                 markup_is_empty(contents)
+            } else if let Some(signatures) = o.get("signatures") {
+                signatures.as_array().is_none_or(Vec::is_empty)
             } else {
                 o.is_empty()
             }
@@ -398,7 +401,29 @@ fn merge_completions(items: &[&PayloadItem]) -> Value {
         incomplete |= inc;
         all.extend(list);
     }
+    // 多上游各自有序；sortText 是唯一能跨上游比较的键。
+    all.sort_by(|a, b| completion_sort_key(a).cmp(completion_sort_key(b)));
     json!({ "isIncomplete": incomplete, "items": all })
+}
+
+fn completion_sort_key(item: &Value) -> &str {
+    item.get("sortText")
+        .and_then(Value::as_str)
+        .or_else(|| item.get("label").and_then(Value::as_str))
+        .unwrap_or("")
+}
+
+fn merge_signature_help(items: &[&PayloadItem]) -> Value {
+    items
+        .iter()
+        .find(|item| {
+            item.payload
+                .get("signatures")
+                .and_then(Value::as_array)
+                .is_some_and(|signatures| !signatures.is_empty())
+        })
+        .map(|item| item.payload.clone())
+        .unwrap_or(Value::Null)
 }
 
 fn normalize_completion(payload: &Value) -> (Vec<Value>, bool) {
@@ -550,6 +575,52 @@ mod tests {
         );
         assert_eq!(merged.payload["isIncomplete"], true);
         assert_eq!(merged.payload["items"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn completion_sorts_by_sort_text_and_keeps_extra_edits() {
+        let range = json!({
+            "start": {"line": 0, "character": 0},
+            "end": {"line": 0, "character": 0}
+        });
+        let merged = merge_responses(
+            "textDocument/completion",
+            &[
+                item(
+                    "html",
+                    json!({"items": [{
+                        "label": "B",
+                        "sortText": "b",
+                        "additionalTextEdits": [{"range": range, "newText": "import b;"}],
+                        "command": {"title": "resume", "command": "do.b"}
+                    }]}),
+                ),
+                item("css", json!({"items": [{"label": "A", "sortText": "a"}]})),
+                item("ts", json!({"items": [{"label": "alpha"}]})),
+            ],
+        );
+        let labels: Vec<_> = merged.payload["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["label"].as_str().unwrap())
+            .collect();
+        assert_eq!(labels, ["A", "alpha", "B"]);
+        let b = &merged.payload["items"][2];
+        assert_eq!(b["additionalTextEdits"][0]["newText"], "import b;");
+        assert_eq!(b["command"]["command"], "do.b");
+    }
+
+    #[test]
+    fn signature_help_takes_first_non_empty() {
+        let merged = merge_responses(
+            "textDocument/signatureHelp",
+            &[
+                item("html", json!({"signatures": []})),
+                item("ts", json!({"signatures": [{"label": "fn(x)"}]})),
+            ],
+        );
+        assert_eq!(merged.payload["signatures"][0]["label"], "fn(x)");
     }
 
     #[test]

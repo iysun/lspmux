@@ -23,6 +23,8 @@ flowchart LR
 - 进程内符号索引（Universal Ctags 只在建索引和增量时调用）。一个语言只走一条：`servers` 非空走上游，否则走索引。
 - `format` argv：stdin 进全文，stdout 出结果。配了就盖过该语言上游自己的格式化。
 - 两条补全/跳转链路都在：标准请求-应答，以及 `lspmux/*` 通知。Emacs 菜单走通知，避免在主线程上等待。
+- 补全项保留 `additionalTextEdits` 和 `command`；`command` 另加 `lspmuxServer` 标记。多上游补全按 `sortText` 排，没有 `sortText` 时用 `label`。编辑器负责落编辑和执行 command。
+- signature help 走标准 LSP 请求，合成能力里公布；eglot 用异步 eldoc 显示。
 - Windows 上把 argv 收成 `CreateProcess` 能启动的程序（PATHEXT、shebang）。Linux 交给内核。
 
 ## 不做什么
@@ -105,15 +107,16 @@ Windows 上 `CreateProcess` 不查 `PATHEXT`，也不认 shebang。拉起前先�
 |---|---|
 | 文档同步 | 该语言的全部上游。`html` 见下一节 |
 | definition、hover、references、documentHighlight、typeDefinition、implementation、declaration | 声明了对应能力的全部上游，结果合并 |
+| signatureHelp | 声明了 `signatureHelpProvider` 的全部上游，取第一个非空结果 |
 | documentSymbol | 全部上游。有层级的结果优先于扁平项。该语言没有服务器时才用索引 |
-| codeAction、completion | 全部，列表接在一起 |
+| codeAction、completion | 全部，列表接在一起。补全按 `sortText` 排，缺省用 `label` |
 | completionItem/resolve、codeAction/resolve | 只发给产生该 item 的上游。`data` 里有 mux 标记，发出去之前剥掉 |
 | formatting、rangeFormatting | 该语言 `format` 非空则跑 argv，不发给上游。否则发给 `servers` 里第一个声明了该能力的 |
 | rename | 只发给 `servers` 里第一个声明了该能力的 |
 | workspace/symbol | 全部上游，再接索引里没见过的项。等上游的上限是 `symbol_timeout`（默认 300ms） |
 | 其它请求 | 第一个上游 |
 
-definition / hover / references 按 URI + 范围去重。hover 只能回一个对象，多路内容用 markdown 拼在一起。`workspace/symbol` 按名字 + URI + 行去重。补全的 `isIncomplete` 取或。
+定义类 / references 按 URI + 范围去重。hover 只能回一个对象，多路内容用 markdown 拼在一起。`workspace/symbol` 按名字 + URI + 行去重。补全的 `isIncomplete` 取或。
 
 除补全外，多上游请求的聚合上限是 3 秒，超时带着已经拿到的结果返回。
 
@@ -172,9 +175,15 @@ definition / hover / references 按 URI + 范围去重。hover 只能回一个�
 | `lspmux/cancel` | | `tick`。无推送 |
 | `lspmux/hover` | `lspmux/hoverResult` | 进：`uri`、`position`、`tick`。出：`tick`、markup 或空 |
 | `lspmux/definition` | `lspmux/definitionResult` | 进：`uri`、`position`、`tick`。出：`tick`、`Location[]` |
+| `lspmux/references` | `lspmux/referencesResult` | 进：`uri`、`position`、`tick`、`context`。出：`tick`、`Location[]` |
+| `lspmux/typeDefinition` | `lspmux/typeDefinitionResult` | 同 definition |
+| `lspmux/implementation` | `lspmux/implementationResult` | 同 definition |
+| `lspmux/declaration` | `lspmux/declarationResult` | 同 definition |
 | `lspmux/resolve` | `lspmux/resolveResult` | 进：`tick`、`item`。出：`tick`、`item` 或空 |
 
 `tick` 由编辑器递增。推送带回同一个数；对不上当前 `tick` 的推送由编辑器丢掉。
+
+Emacs 菜单打开时没有默认选中项。`C-n` / `C-p` 才选中候选；未选中时 `RET` 按该 mode 原本的绑定换行，选中后 `RET` 接受。`TAB` 接受当前候选，没有选中时接受第一条。
 
 补全的聚合上限是 300ms。到点用已有项推送，并强制 `isIncomplete: true`。相关上游都已返回则马上推。晚到且这个 `tick` 仍是当前补全时，可以再推一次同一 `tick`。新 `tick` 或 `lspmux/cancel` 取消已经发出的旧补全，被取消的 `tick` 不再推送。推送前按 `prefix` 丢掉对不上的项；菜单打开之后的进一步收窄由编辑器对自己手里的列表做。
 
@@ -182,8 +191,12 @@ definition / hover / references 按 URI + 范围去重。hover 只能回一个�
 
 补全项带 `lspmuxSource`：`lsp` 或 `ctags`。Emacs 菜单在名字左侧画对应图标。转给上游的 resolve 会去掉这个字段。
 
-Emacs 客户端是 [emacs/lspmux-async.el](../emacs/lspmux-async.el)。进程不画界面。
+补全项里的 `additionalTextEdits` 原样保留。`command` 也保留，但加一个 mux 用的 `lspmuxServer` 标记，执行时剥掉并回到产生该 item 的上游。Emacs 接受候选时，把 `additionalTextEdits` 和主插入放在同一个 undo 组里，全部落完后发 `didChange`，再执行 `command`。`command` 用异步 `workspace/executeCommand`，不占 Emacs 主线程。resolve 回来的 item 若没有这个标记，mux 按发起 resolve 的上游补回。
+
+Emacs 客户端是 [emacs/lspmux-async.el](../emacs/lspmux-async.el)。进程不画界面。客户端在菜单旁开文档面板；resolve 回来的 documentation 填进去，`M-d` 开关，`M-j` / `M-k` 滚动。没有图形界面时退回 `iys-notify`。
 
 ## 和编辑器的边界
 
 lspmux 选择上游、合并、索引、格式化。编辑器选择哪个 buffer 连上这个进程，以及怎么画菜单、怎么跳转。eglot 的 `eglot-server-programs` 只负责拉起名为 `lspmux` 的进程。
+
+Emacs 的导航入口：`gd` / `M-.` 定义，`gD` 类型定义，`gR` / `M-?` 引用，`C-c l t` 类型定义，`C-c l i` 实现，`C-c l c` 声明。引用结果交给 xref 列表。诊断仍由 flymake 管，`C-c l n` / `p` / `l` 是跳转和列表的包装。signature help 由 eglot 的 eldoc 异步请求，`C-c l s` 可手动刷新；lspmux 只负责路由和合并。

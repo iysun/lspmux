@@ -21,6 +21,8 @@
 - [ ] HTML：诊断、定义、补全能分别来自 html / css / javascript
 - [ ] `<style>` 有 css 诊断；`<script>` 里的未定义名字有 typescript 诊断；标签上没有 css 的假错误
 - [ ] 打字时主线程不等待补全回应；一个上游变慢时，已返回的候选仍会推送
+- [ ] 菜单打开时没有默认选中；直接 RET 是换行，C-n / C-p 选中后 RET 才接受
+- [ ] 候选的文档面板跟随选中项刷新，M-d / M-j / M-k 可用
 
 ## 已完成
 
@@ -43,6 +45,10 @@ initialize 立刻应答。内置表覆盖 c/cpp/python/js/ts/html/css/go/rust。
 ### T5 — 异步通知
 
 `lspmux/complete`、`cancel`、`hover`、`definition`、`resolve` 进，对应结果通知出，带 `tick`。补全 300ms 到点推已有项。Emacs 客户端是 `emacs/lspmux-async.el`，挂在 eglot 已经拉起的进程上。
+
+### T6 — 补全项、文档、签名、导航
+
+补全保留 `additionalTextEdits` 和 `command`，多上游按 `sortText` 排。菜单旁加文档面板，resolve 回来刷新。菜单默认不选中候选，`RET` 在未选中时换行、选中后才接受。合成能力公布 signature help，走 eglot 的异步 eldoc。新增 `lspmux/references`、`typeDefinition`、`implementation`、`declaration` 通知，Emacs 端接 xref 和跳转命令；诊断用 flymake 的 next/prev/list 包装。
 
 ### 配置分层与 Windows 启动
 

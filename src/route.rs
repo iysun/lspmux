@@ -16,6 +16,7 @@ pub fn route_request(method: &str) -> Route {
         "textDocument/references" => Route::AllSupporting("referencesProvider"),
         "textDocument/documentHighlight" => Route::AllSupporting("documentHighlightProvider"),
         "textDocument/hover" => Route::AllSupporting("hoverProvider"),
+        "textDocument/signatureHelp" => Route::AllSupporting("signatureHelpProvider"),
         "textDocument/codeAction" => Route::AllSupporting("codeActionProvider"),
         "textDocument/completion" => Route::AllSupporting("completionProvider"),
         "textDocument/documentSymbol" => Route::AllSupporting("documentSymbolProvider"),
@@ -61,6 +62,14 @@ mod tests {
         assert_eq!(
             route_request("textDocument/completion"),
             Route::AllSupporting("completionProvider")
+        );
+    }
+
+    #[test]
+    fn signature_help_is_all_supporting() {
+        assert_eq!(
+            route_request("textDocument/signatureHelp"),
+            Route::AllSupporting("signatureHelpProvider")
         );
     }
 }

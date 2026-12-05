@@ -16,13 +16,17 @@
 | REQ-WINDOWS | MUST | Windows 拉起前把 argv 收成可执行文件：同名文件优先于按扩展名查找；扩展名只认 `.com` / `.exe` / `.bat` / `.cmd`；`.bat` / `.cmd` 交给标准库转成 `cmd.exe`；无扩展名的 shebang 改去启动解释器，`python3` 可以退回 `python`。不搜当前目录。子进程带 `CREATE_NO_WINDOW`。Linux 交给内核，这一层是恒等。 |
 | REQ-SYNC | MUST | 对编辑器声明增量同步，自留文档文本。各上游按其 `textDocumentSync` 收 Full 或 Incremental。HTML 切出来的两路 `didChange` 始终整篇替换。 |
 | REQ-COMPLETION | MUST | 转发 `textDocument/completion` 与 `completionItem/resolve`。resolve 回到产生该 item 的上游。转给上游的 initialize 固定声明 `snippetSupport`。编辑器自己没声明时，把 snippet 收成纯文本再回给编辑器。 |
+| REQ-COMPLETION-EXTRA | MUST | 补全项里的 `additionalTextEdits` 原样转给编辑器。`command` 带 `lspmuxServer` 标记；编辑器执行时把标记发回，mux 剥掉后只发给产生该 item 的上游。编辑器接受候选时先落主插入和附加编辑，再发 `didChange`，最后异步执行 `command`。 |
+| REQ-COMPLETION-SORT | MUST | 多上游补全按 `sortText` 稳定排序；缺少 `sortText` 时用 `label`。单上游保持服务端顺序。 |
 | REQ-EMBED | MUST | `languageId` 为 `html` 时，`<script>`（无 type、module、javascript、ecmascript、babel）切成 JavaScript 发给名为 `typescript` 的上游，`<style>` 切成 CSS 发给名为 `vscode-css` 的上游。区域外换成空格、换行保留，URI 和行列号不变。`vscode-html` 收到原文。`application/json` 等不切。带 `position` 的请求按光标所在区域过滤这三路。 |
 | REQ-MERGE | MUST | 多上游结果按设计里的表合并：定义类去重、补全和 codeAction 拼接、formatting 和 rename 只走第一个。同一 URI 的 `publishDiagnostics` 按上游保留最近一次，合并后再转给编辑器，并带上上游名。 |
 | REQ-CANCEL | MUST | `$/cancelRequest` 只发给已经收到原请求的上游。 |
 | REQ-PROGRESS | SHOULD | 上游进度 token 加上游名前缀再给编辑器。 |
 | REQ-DIAG-PUSH | MUST | 转给上游的 initialize 去掉 `textDocument.diagnostic`。mux 不向编辑器公布 pull diagnostics。 |
+| REQ-SIGNATURE | MUST | 合成能力公布 `signatureHelpProvider`。`textDocument/signatureHelp` 发给声明了该能力的全部上游，取第一个非空结果；多上游上限 3 秒。 |
 | REQ-TESTS | MUST | 帧、合并、转发、配置叠层、Windows 启动解析有自动测试。转发测试用假上游，不依赖本机语言服务器，不启动 Emacs。 |
 | REQ-EGLOT | MUST | Emacs 所有 eglot 托管 mode 只连 `lspmux`。菜单只在 `emacs/lspmux-async.el`，配置仓库加载这一份，不另写一份。 |
+| REQ-DIAG-NAV | SHOULD | Emacs 提供 flymake 诊断的下一条、上一条、列表包装命令；诊断来源仍是 `publishDiagnostics`。 |
 
 ## 配置
 
@@ -60,10 +64,12 @@
 | REQ-ASYNC-FILTER | MUST | 推送前按 `prefix` 丢掉对不上的项。编辑器只对已经推送的列表做后续收窄。 |
 | REQ-ASYNC-RESOLVE | MUST | `lspmux/resolve` 只发给产生该 item 的上游，结果用 `lspmux/resolveResult` 推回。 |
 | REQ-ASYNC-SNIPPET | MUST | 这条链路保留 `insertTextFormat: 2`，不收成纯文本。展开由编辑器做。 |
-| REQ-ASYNC-NAV | MUST | `lspmux/hover`、`lspmux/definition` 走同一套 `tick`。结果是 `lspmux/hoverResult`、`lspmux/definitionResult`。悬停多路仍拼成一份 markup。 |
+| REQ-ASYNC-NAV | MUST | `lspmux/hover`、`lspmux/definition`、`lspmux/references`、`lspmux/typeDefinition`、`lspmux/implementation`、`lspmux/declaration` 走同一套 `tick`。结果是同名 `*Result`，位置列表为 `Location[]`。references 带 `context.includeDeclaration`。悬停多路仍拼成一份 markup。 |
+| REQ-ASYNC-DOC | MUST | Emacs 菜单旁显示当前候选的 documentation 面板；resolve 回来时刷新，`M-d` 开关，`M-j` / `M-k` 滚动。没有图形界面时退回 `iys-notify`。 |
 | REQ-ASYNC-DIAG | MUST | `publishDiagnostics` 仍按上游合并后推送。不在按键路径上等待诊断。 |
 | REQ-ASYNC-EMBED | MUST | HTML 切分在组这些请求之前完成，规则同 REQ-EMBED。 |
 | REQ-ASYNC-MENU | MUST | 编辑器在 `tick` 仍有效时画菜单。LSP 候选不走会阻塞的 `completion-at-point`。lspmux 不画界面。 |
+| REQ-ASYNC-SELECT | MUST | 菜单打开时默认不选中候选。`C-n` / `C-p` 后才选中。未选中时 `RET` 走 mode 原本的换行绑定；选中后 `RET` 接受。`TAB` 接受当前候选，缺省接受第一条。 |
 | REQ-ASYNC-NARROW | MUST | 菜单已经显示时继续输入：编辑器先收窄已有列表，并发送新的 `lspmux/complete`。 |
 | REQ-ASYNC-TESTS | MUST | 假上游测试覆盖：慢上游在 300ms 量级推送且 `isIncomplete` 为真；取消后的 `tick` 不再推送；HTML script 位置不会问 vscode-css。不启动 Emacs。 |
 

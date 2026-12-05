@@ -4,7 +4,7 @@ use std::time::Duration;
 use lspmux::config::{Config, Ctags, Language, ServerSpec};
 use lspmux::rpc::{RequestId, Rpc};
 use lspmux::stdio::{read_message, write_message};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use tokio::io::{BufReader, DuplexStream};
 
 fn fake() -> String {
@@ -189,6 +189,7 @@ async fn initialize_answers_before_upstreams() {
     assert_eq!(result["serverInfo"]["name"], "lspmux");
     assert_eq!(result["capabilities"]["textDocumentSync"]["change"], 2);
     assert!(result["capabilities"]["completionProvider"].is_object());
+    assert!(result["capabilities"]["signatureHelpProvider"].is_object());
 }
 
 #[tokio::test]
@@ -855,7 +856,7 @@ async fn async_script_position_skips_vscode_css() {
 
 #[tokio::test]
 async fn async_resolve_returns_to_origin() {
-    let mut c = start(named_pair("html", "css", &[], &[])).await;
+    let mut c = start(named_pair("html", "css", &["--command", "do.html"], &[])).await;
     handshake(&mut c).await;
     send_complete(&mut c, 1, "", 0, 0).await;
     let msg = c
@@ -878,6 +879,111 @@ async fn async_resolve_returns_to_origin() {
         .await;
     assert_eq!(resolved.params()["tick"], 11);
     assert_eq!(resolved.params()["item"]["documentation"], "html");
+    assert_eq!(resolved.params()["item"]["command"]["lspmuxServer"], "html");
+}
+
+#[tokio::test]
+async fn signature_help_takes_first_non_empty() {
+    let mut c = start(snippet_html()).await;
+    handshake(&mut c).await;
+    c.send(&Rpc::request(
+        RequestId::Number(21),
+        "textDocument/signatureHelp",
+        json!({
+            "textDocument": { "uri": "file:///t.html" },
+            "position": { "line": 0, "character": 0 }
+        }),
+    ))
+    .await;
+    let resp = c
+        .recv_until(|m| m.is_response() && m.id() == Some(RequestId::Number(21)))
+        .await;
+    assert_eq!(resp.result().unwrap()["signatures"][0]["label"], "html(x)");
+}
+
+#[tokio::test]
+async fn async_references_returns_merged_locations() {
+    let mut c = start(named_pair("html", "css", &[], &[])).await;
+    handshake(&mut c).await;
+    c.send(&Rpc::notify(
+        "lspmux/references",
+        json!({
+            "uri": "file:///t.html",
+            "position": { "line": 0, "character": 0 },
+            "tick": 12,
+            "context": { "includeDeclaration": true }
+        }),
+    ))
+    .await;
+    let msg = c
+        .recv_until(|m| m.method() == Some("lspmux/referencesResult"))
+        .await;
+    assert_eq!(msg.params()["tick"], 12);
+    let params = msg.params();
+    let uris: Vec<_> = params["locations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|loc| loc["uri"].as_str())
+        .collect();
+    assert!(uris.contains(&"file:///fake/html"), "{uris:?}");
+    assert!(uris.contains(&"file:///fake/css"), "{uris:?}");
+}
+
+#[tokio::test]
+async fn completion_sorts_and_keeps_extra_edits_over_async_path() {
+    let mut c = start(named_pair(
+        "html",
+        "css",
+        &[
+            "--sort-text",
+            "b",
+            "--additional-edit",
+            "import b;\n",
+            "--command",
+            "do.b",
+        ],
+        &["--sort-text", "a"],
+    ))
+    .await;
+    handshake(&mut c).await;
+    send_complete(&mut c, 13, "", 0, 0).await;
+    let msg = c
+        .recv_until(|m| m.method() == Some("lspmux/completion"))
+        .await;
+    assert_eq!(
+        item_labels(&msg),
+        vec!["css".to_string(), "html".to_string()]
+    );
+    let params = msg.params();
+    let html = params["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["label"] == "html")
+        .unwrap();
+    assert_eq!(html["additionalTextEdits"][0]["newText"], "import b;\n");
+    assert_eq!(html["command"]["command"], "do.b");
+    assert_eq!(html["command"]["lspmuxServer"], "html");
+}
+
+#[tokio::test]
+async fn execute_command_uses_completion_origin() {
+    let mut c = start(named_pair("html", "css", &[], &[])).await;
+    handshake(&mut c).await;
+    c.send(&Rpc::request(
+        RequestId::Number(22),
+        "workspace/executeCommand",
+        json!({
+            "command": "do.x",
+            "lspmuxServer": "css"
+        }),
+    ))
+    .await;
+    let resp = c
+        .recv_until(|m| m.is_response() && m.id() == Some(RequestId::Number(22)))
+        .await;
+    assert_eq!(resp.result().unwrap()["from"], "css");
 }
 
 #[tokio::test]

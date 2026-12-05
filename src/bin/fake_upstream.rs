@@ -1,5 +1,5 @@
 use clap::Parser;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use tokio::io::BufReader;
 
 use lspmux::rpc::Rpc;
@@ -14,12 +14,20 @@ struct Args {
     #[arg(long)]
     definition_uri: Option<String>,
     #[arg(long)]
+    nav_uri: Option<String>,
+    #[arg(long)]
     diag: Option<String>,
     #[arg(long)]
     label: Option<String>,
     /// 补全项用 snippet（insertTextFormat = 2）。用来测 mux 对无 snippet 编辑器的收口。
     #[arg(long)]
     snippet: Option<String>,
+    #[arg(long)]
+    sort_text: Option<String>,
+    #[arg(long)]
+    additional_edit: Option<String>,
+    #[arg(long)]
+    command: Option<String>,
     #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
     completion: bool,
     #[arg(long)]
@@ -56,10 +64,15 @@ async fn main() {
                         }
                     }),
                 ),
-                "textDocument/definition" => {
+                "textDocument/definition"
+                | "textDocument/typeDefinition"
+                | "textDocument/implementation"
+                | "textDocument/declaration"
+                | "textDocument/references" => {
                     let uri = args
-                        .definition_uri
+                        .nav_uri
                         .clone()
+                        .or_else(|| args.definition_uri.clone())
                         .unwrap_or_else(|| format!("file:///fake/{}", args.name));
                     Rpc::response_ok(
                         id,
@@ -72,6 +85,25 @@ async fn main() {
                         }]),
                     )
                 }
+                "workspace/executeCommand" => Rpc::response_ok(
+                    id,
+                    json!({
+                        "from": args.name,
+                        "command": params.get("command").cloned().unwrap_or(Value::Null)
+                    }),
+                ),
+                "textDocument/signatureHelp" => Rpc::response_ok(
+                    id,
+                    json!({
+                        "signatures": [{
+                            "label": format!("{}(x)", args.name),
+                            "documentation": args.name,
+                            "parameters": []
+                        }],
+                        "activeSignature": 0,
+                        "activeParameter": 0
+                    }),
+                ),
                 "textDocument/completion" if args.completion => {
                     if args.delay_ms > 0 {
                         tokio::time::sleep(std::time::Duration::from_millis(args.delay_ms)).await;
@@ -81,6 +113,21 @@ async fn main() {
                         "label": label,
                         "data": { "from": args.name }
                     });
+                    if let Some(sort_text) = &args.sort_text {
+                        item["sortText"] = json!(sort_text);
+                    }
+                    if let Some(text) = &args.additional_edit {
+                        item["additionalTextEdits"] = json!([{
+                            "range": {
+                                "start": { "line": 0, "character": 0 },
+                                "end": { "line": 0, "character": 0 }
+                            },
+                            "newText": text
+                        }]);
+                    }
+                    if let Some(command) = &args.command {
+                        item["command"] = json!({ "title": command, "command": command });
+                    }
                     if let Some(snippet) = &args.snippet {
                         item["insertTextFormat"] = json!(2);
                         item["insertText"] = json!(snippet);
@@ -165,6 +212,11 @@ fn initialize_result(args: &Args) -> Value {
         "textDocumentSync": { "openClose": true, "change": args.sync },
         "hoverProvider": true,
         "definitionProvider": true,
+        "typeDefinitionProvider": true,
+        "implementationProvider": true,
+        "declarationProvider": true,
+        "referencesProvider": true,
+        "signatureHelpProvider": { "triggerCharacters": ["(", ","] },
         "documentSymbolProvider": true,
     });
     if args.completion {
