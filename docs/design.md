@@ -204,6 +204,6 @@ lspmux 选择上游、合并、索引、格式化。编辑器选择哪个 buffer
 
 Emacs 客户端直接拉起 `lspmux`，不再经过 eglot。连接按项目根复用；`initialize` 后由客户端发 `didOpen` / `didChange` / `didSave` / `didClose`，并处理 `workspace/configuration`、`workspace/applyEdit`、`workspace/workspaceFolders` 等服务器请求。诊断存到 workspace，再交给 flymake。
 
-xref、imenu、document highlight、inlay hints 都在客户端；最后一个 buffer 关闭后，连接按空闲时间自动关闭。code lens、semantic tokens、folding range 已从客户端移除。
+xref、imenu、document highlight、inlay hints 都在客户端；最后一个 buffer 关闭后，连接按空闲时间自动关闭。code lens、semantic tokens、folding range 已从客户端移除。hover 文档到达后在原通知里补一次 signature help，同一面板显示文档和签名。
 
 Emacs 的导航入口：`gd` / `M-.` 定义，`gD` 类型定义，`gR` / `M-?` 引用，`C-c l t` 类型定义，`C-c l i` 实现，`C-c l c` 声明。引用结果交给 xref 列表。诊断由 flymake 管，`C-c l n` / `p` / `l` 是跳转和列表的包装。signature help 由客户端的异步 eldoc 请求，`C-c l s` 可手动刷新。`C-c l a` code action，`C-c l R` rename，`C-c l f` / `F` 格式化 buffer / region。

@@ -987,7 +987,8 @@
    ((listp contents) (plist-get contents :value))
    (t nil)))
 
-(defun lspmux-client--format-signature (result)
+(defun lspmux-client--format-signature (result &optional no-doc)
+  "格式化 signatureHelp 的 RESULT。NO-DOC 非 nil 时只要签名行，避免和 hover 文档重复。"
   (when-let* ((signatures (append (plist-get result :signatures) nil))
               (signature (nth (or (plist-get result :activeSignature) 0)
                               signatures)))
@@ -1008,20 +1009,35 @@
              (aref plabel 0) (aref plabel 1)
              'eldoc-highlight-function-argument nil label)))))
       (let ((documentation
-             (lspmux-client--markup
-              (plist-get signature :documentation))))
+             (and (not no-doc)
+                  (lspmux-client--markup
+                   (plist-get signature :documentation)))))
         (if documentation (concat label "\n" documentation) label)))))
+
+(defun lspmux-client--signature-position (&optional pos)
+  "POS 在调用上下文时返回签名请求位置，否则 nil。
+括号外停在函数名上时，挪到后面的 `(' 之后，服务端才给签名。"
+  (save-excursion
+    (goto-char (or pos (point)))
+    (let ((open (nth 1 (syntax-ppss))))
+      (if (and open (eq (char-after open) ?\())
+          (point)
+        (skip-syntax-forward "w_")
+        (skip-chars-forward " \t")
+        (when (eq (char-after) ?\()
+          (1+ (point)))))))
 
 (defun lspmux-client-eldoc-signature (callback &rest _ignored)
   (let ((conn (lspmux-client-current-connection))
-        (buffer (current-buffer)))
-    (when (and conn (nth 1 (syntax-ppss)))
+        (buffer (current-buffer))
+        (pos (lspmux-client--signature-position)))
+    (when (and conn pos)
       (condition-case nil
           (progn
             (jsonrpc-async-request
              conn :textDocument/signatureHelp
              (list :textDocument (list :uri (lspmux-client-current-uri))
-                   :position (lspmux-client-pos-to-lsp-position))
+                   :position (lspmux-client-pos-to-lsp-position pos))
              :success-fn
              (lambda (result)
                (when (buffer-live-p buffer)

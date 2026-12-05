@@ -31,7 +31,7 @@ Emacs 客户端在 [emacs/lspmux-client.el](emacs/lspmux-client.el)：自己管�
 
 plist 由 Emacs 编成 JSON：关键字去掉冒号变成字段名，向量变成数组，`t` 变成 `true`。空的服务器列表写 `[]`，不要写 `nil`。改完要 `M-x lspmux-client-reconnect`（或重启 Emacs）；这项只在 `initialize` 时读一次。
 
-补全用 `C-M-i`，菜单默认不选中候选：`C-n` / `C-p` 选，`RET` 接受，未选中时 `RET` 换行，`TAB` 接受第一条。`gd` / `M-.` 定义，`gD` 类型定义，`gR` / `M-?` 引用，`C-c l a` code action，`C-c l R` rename，`C-c l f` / `F` 格式化，`C-c l n` / `p` / `l` 诊断跳转和列表。`C-c l h`、`I` 分别开关 document highlight、inlay hints。最后一个 buffer 关闭后，项目连接空闲 60 秒自动关闭，`lspmux-client-autoshutdown-delay` 可调。
+补全用 `C-M-i`，菜单默认不选中候选：`C-n` / `C-p` 选，`RET` 接受，未选中时 `RET` 换行，`TAB` 接受第一条。`gd` / `M-.` 定义，`gD` 类型定义，`gR` / `M-?` 引用，`C-c l a` code action，`C-c l R` rename，`C-c l f` / `F` 格式化，`C-c l n` / `p` / `l` 诊断跳转和列表。`C-c l h`、`I` 分别开关 document highlight、inlay hints。`gh` 的 hover 文档会接着补上函数签名，一起显示在通知面板里。最后一个 buffer 关闭后，项目连接空闲 60 秒自动关闭，`lspmux-client-autoshutdown-delay` 可调。
 
 JavaScript、TypeScript、C/C++、Python、Go、Rust、CSS、HTML 都在内置表里，不写进 `iys/lspmux-config` 也会拉对应的服务器。只有要改 argv 或换掉某一路时才覆盖。`jdtls` 不在内置表里，也不要写进 Emacs。Emacs 配置会在多台机器之间同步；声明 `servers = ["jdtls"]` 会让这门语言被当成有服务器，没装 `jdtls` 的机器既不拉上游也不查 ctags。语言绑定和 argv 一起放用户配置，见下面的 Java 一节。
 
