@@ -753,12 +753,20 @@
          (error
           (message "[lspmux] %s: %s" method (error-message-string err))))))))
 
+(defconst lspmux-client--default-configuration
+  '(("js/ts"
+     :implicitProjectConfig (:strictNullChecks t
+                             :experimentalDecorators :json-false)))
+  "服务器会直接读、不能回空对象的 section。")
+
 (defun lspmux-client--configuration-value (section)
   (let* ((key (and section (intern (concat ":" section))))
          (value (if key
                     (and (plist-member lspmux-client-workspace-configuration key)
                          (plist-get lspmux-client-workspace-configuration key))
-                  lspmux-client-workspace-configuration)))
+                  lspmux-client-workspace-configuration))
+         (value (or value
+                    (cdr (assoc section lspmux-client--default-configuration)))))
     (cond ((null value) (make-hash-table :test 'equal))
           (t value))))
 
@@ -1594,11 +1602,26 @@
         lspmux-client--before-change nil
         lspmux-client--flymake-report nil))
 
+(defvar lspmux-client-mode-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map (kbd "C-c l a") #'lspmux-client-code-action)
+    (define-key map (kbd "C-c l R") #'lspmux-client-rename)
+    (define-key map (kbd "C-c l f") #'lspmux-client-format-buffer)
+    (define-key map (kbd "C-c l F") #'lspmux-client-format-region)
+    (define-key map (kbd "C-c l h") #'lspmux-client-document-highlight-mode)
+    (define-key map (kbd "C-c l I") #'lspmux-client-inlay-hints-mode)
+    (define-key map (kbd "C-c l L") #'lspmux-client-code-lens-mode)
+    (define-key map (kbd "C-c l S") #'lspmux-client-semantic-tokens-mode)
+    (define-key map (kbd "C-c l T") #'lspmux-client-folding-mode)
+    (define-key map (kbd "C-c l TAB") #'lspmux-client-fold-toggle)
+    map))
+
 ;;;###autoload
 (define-minor-mode lspmux-client-mode
   "当前 buffer 接 lspmux。"
   :lighter " lspmux"
   :group 'lspmux-client
+  :keymap lspmux-client-mode-map
   (if lspmux-client-mode
       (lspmux-client--enable)
     (lspmux-client--disable)))
