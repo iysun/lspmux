@@ -18,6 +18,10 @@ pub fn route_request(method: &str) -> Route {
         "textDocument/hover" => Route::AllSupporting("hoverProvider"),
         "textDocument/signatureHelp" => Route::AllSupporting("signatureHelpProvider"),
         "textDocument/codeAction" => Route::AllSupporting("codeActionProvider"),
+        "textDocument/codeLens" => Route::AllSupporting("codeLensProvider"),
+        "textDocument/inlayHint" => Route::AllSupporting("inlayHintProvider"),
+        "textDocument/foldingRange" => Route::AllSupporting("foldingRangeProvider"),
+        "textDocument/semanticTokens/full" => Route::FirstSupporting("semanticTokensProvider"),
         "textDocument/completion" => Route::AllSupporting("completionProvider"),
         "textDocument/documentSymbol" => Route::AllSupporting("documentSymbolProvider"),
         "workspace/symbol" => Route::AllSupporting("workspaceSymbolProvider"),
@@ -70,6 +74,26 @@ mod tests {
         assert_eq!(
             route_request("textDocument/signatureHelp"),
             Route::AllSupporting("signatureHelpProvider")
+        );
+    }
+
+    #[test]
+    fn feature_requests_route_to_supporting_upstreams() {
+        assert_eq!(
+            route_request("textDocument/inlayHint"),
+            Route::AllSupporting("inlayHintProvider")
+        );
+        assert_eq!(
+            route_request("textDocument/codeLens"),
+            Route::AllSupporting("codeLensProvider")
+        );
+        assert_eq!(
+            route_request("textDocument/foldingRange"),
+            Route::AllSupporting("foldingRangeProvider")
+        );
+        assert_eq!(
+            route_request("textDocument/semanticTokens/full"),
+            Route::FirstSupporting("semanticTokensProvider")
         );
     }
 }

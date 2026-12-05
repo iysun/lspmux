@@ -4,7 +4,7 @@
 
 ## 这个项目是什么
 
-给只能挂一个语言服务器的编辑器（Emacs eglot）用的 stdio 多路复用器。对编辑器扮演单个 server，对上游扮演客户端。
+给只能挂一个语言服务器的编辑器（Emacs `lspmux-client`）用的 stdio 多路复用器。对编辑器扮演单个 server，对上游扮演客户端。
 
 现在做的：按 `languageId` 懒启动上游并合并结果；HTML 三路切分；进程内符号索引；`format` argv；`lspmux/*` 通知（请求-应答仍保留）；Windows 上把 shebang / `.cmd` 收成可执行文件。
 
@@ -56,6 +56,7 @@ src/tags.rs              # 符号索引
 src/format.rs            # format argv → TextEdit
 src/serve.rs             # 对编辑器的会话
 src/bin/fake_upstream.rs
+emacs/lspmux-client.el   # 连接、文档同步、诊断、命令
 emacs/lspmux-async.el    # Emacs 菜单。只发 lspmux/* 通知
 tests/
 docs/
@@ -69,6 +70,6 @@ docs/
 - 配了非空 `format` 就盖过上游 formatting。overlay 只写 `format` 时不要把 `servers` 清掉。
 - 不要给工具链 sysroot / 依赖缓存建索引。自动索引默认关。
 - 不要在仓库里写 `tags`，查询不要调用 `readtags`。
-- Emacs 菜单只在 `emacs/lspmux-async.el`。`eglot-server-programs` 只指向进程名 `lspmux`。
+- Emacs 连接和文档同步只在 `emacs/lspmux-client.el`，补全菜单只在 `emacs/lspmux-async.el`。不依赖 eglot。
 - 合并规则改之前先改 design.md 的表，再改 `merge.rs` / `route.rs`，并补测试。
 - 帧和转发用 `cargo test` 与 `fake_upstream`。不要把开一个 Emacs 当默认验证。

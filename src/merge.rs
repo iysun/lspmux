@@ -42,8 +42,13 @@ pub fn merge_responses(method: &str, items: &[PayloadItem]) -> RpcMerge {
         "textDocument/hover" => merge_hovers(ok.as_slice()),
         "textDocument/completion" => merge_completions(ok.as_slice()),
         "textDocument/signatureHelp" => merge_signature_help(ok.as_slice()),
-        "textDocument/codeAction" | "workspace/symbol" => concat_arrays(ok.as_slice()),
+        "textDocument/codeAction"
+        | "textDocument/codeLens"
+        | "textDocument/inlayHint"
+        | "textDocument/foldingRange"
+        | "workspace/symbol" => concat_arrays(ok.as_slice()),
         "textDocument/documentSymbol" => first_non_empty_symbols(ok.as_slice()),
+        "textDocument/semanticTokens/full" => ok[0].payload.clone(),
         "shutdown" => Value::Null,
         _ => ok[0].payload.clone(),
     };
@@ -81,6 +86,9 @@ impl RpcMerge {
 pub fn empty_result(method: &str) -> Value {
     match method {
         "textDocument/codeAction"
+        | "textDocument/codeLens"
+        | "textDocument/inlayHint"
+        | "textDocument/foldingRange"
         | "workspace/symbol"
         | "textDocument/documentSymbol"
         | "textDocument/references"
@@ -609,6 +617,24 @@ mod tests {
         let b = &merged.payload["items"][2];
         assert_eq!(b["additionalTextEdits"][0]["newText"], "import b;");
         assert_eq!(b["command"]["command"], "do.b");
+    }
+
+    #[test]
+    fn feature_arrays_concatenate() {
+        let merged = merge_responses(
+            "textDocument/inlayHint",
+            &[
+                item(
+                    "html",
+                    json!([{"position": {"line": 0, "character": 0}, "label": "a"}]),
+                ),
+                item(
+                    "css",
+                    json!([{"position": {"line": 1, "character": 0}, "label": "b"}]),
+                ),
+            ],
+        );
+        assert_eq!(merged.payload.as_array().unwrap().len(), 2);
     }
 
     #[test]

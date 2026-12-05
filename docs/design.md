@@ -112,6 +112,8 @@ Windows 上 `CreateProcess` 不查 `PATHEXT`，也不认 shebang。拉起前先�
 | signatureHelp | 声明了 `signatureHelpProvider` 的全部上游，取第一个非空结果 |
 | documentSymbol | 全部上游。有层级的结果优先于扁平项。该语言没有服务器时才用索引 |
 | codeAction、completion | 全部，列表接在一起。补全按 `sortText` 排，缺省用 `label` |
+| inlayHint、codeLens、foldingRange | 声明了对应能力的全部上游，列表接在一起 |
+| semanticTokens/full | 第一个声明了 `semanticTokensProvider` 的上游，不拼接 |
 | completionItem/resolve、codeAction/resolve | 只发给产生该 item 的上游。`data` 里有 mux 标记，发出去之前剥掉 |
 | formatting、rangeFormatting | 该语言 `format` 非空则跑 argv，不发给上游。否则发给 `servers` 里第一个声明了该能力的 |
 | rename | 只发给 `servers` 里第一个声明了该能力的 |
@@ -202,5 +204,7 @@ Emacs 客户端是 [emacs/lspmux-async.el](../emacs/lspmux-async.el)。进程不
 lspmux 选择上游、合并、索引、格式化。编辑器选择哪个 buffer 连上这个进程，以及怎么画菜单、怎么跳转。
 
 Emacs 客户端直接拉起 `lspmux`，不再经过 eglot。连接按项目根复用；`initialize` 后由客户端发 `didOpen` / `didChange` / `didSave` / `didClose`，并处理 `workspace/configuration`、`workspace/applyEdit`、`workspace/workspaceFolders` 等服务器请求。诊断存到 workspace，再交给 flymake。
+
+上游 `initialize` 完成后，mux 发 `lspmux/upstreamCapabilities`，带 `server`、`languageIds` 和能力。客户端用它拿 semantic tokens legend，也会在能力到达后补发对应请求。xref、imenu、document highlight、inlay hints、code lens、semantic tokens、folding range 都在客户端；最后一个 buffer 关闭后，连接按空闲时间自动关闭。
 
 Emacs 的导航入口：`gd` / `M-.` 定义，`gD` 类型定义，`gR` / `M-?` 引用，`C-c l t` 类型定义，`C-c l i` 实现，`C-c l c` 声明。引用结果交给 xref 列表。诊断由 flymake 管，`C-c l n` / `p` / `l` 是跳转和列表的包装。signature help 由客户端的异步 eldoc 请求，`C-c l s` 可手动刷新。`C-c l a` code action，`C-c l R` rename，`C-c l f` / `F` 格式化 buffer / region。

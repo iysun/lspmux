@@ -696,6 +696,19 @@ impl Session {
     }
 
     fn on_upstream_initialized(&mut self, name: &str, msg: &Rpc) {
+        let language_ids: Vec<String> = self
+            .config
+            .language
+            .iter()
+            .filter(|language| {
+                language
+                    .servers
+                    .as_ref()
+                    .is_some_and(|servers| servers.iter().any(|s| s == name))
+            })
+            .map(|language| language.id.clone())
+            .collect();
+        let to_editor = self.to_editor.clone();
         if let Some(up) = self.upstreams.get_mut(name) {
             let payload = msg.payload();
             if !msg.is_error() {
@@ -714,6 +727,16 @@ impl Session {
                         }
                     }
                 }
+                to_editor
+                    .send(Rpc::notify(
+                        "lspmux/upstreamCapabilities",
+                        json!({
+                            "server": name,
+                            "languageIds": language_ids,
+                            "capabilities": up.caps.clone(),
+                        }),
+                    ))
+                    .ok();
                 self.send_up(name, Rpc::notify("initialized", json!({})));
             }
         }
@@ -1598,6 +1621,9 @@ fn synthetic_initialize() -> Value {
             "documentSymbolProvider": true,
             "documentHighlightProvider": true,
             "codeActionProvider": true,
+            "codeLensProvider": { "resolveProvider": false },
+            "inlayHintProvider": { "resolveProvider": false },
+            "foldingRangeProvider": true,
             "documentFormattingProvider": true,
             "documentRangeFormattingProvider": true,
             "renameProvider": true,

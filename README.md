@@ -6,11 +6,11 @@
 
 ```bash
 cargo install --path . --bin lspmux
-# eglot 全部 mode 只连 lspmux（见 ~/.emacs.d 的 init-lsp.el）
+# Emacs 客户端直接拉起 lspmux（见 ~/.emacs.d 的 init-lsp.el）
 # Emacs 配置把本仓钉在 vendor/lspmux submodule；那边 cargo install --path vendor/lspmux
 ```
 
-Emacs 菜单在 [emacs/lspmux-async.el](emacs/lspmux-async.el)。`init-lsp.el` 从 submodule 加载它。进程仍由 eglot 拉起。
+Emacs 客户端在 [emacs/lspmux-client.el](emacs/lspmux-client.el)：自己管连接、文档同步、诊断和命令，不依赖 eglot。补全菜单在 [emacs/lspmux-async.el](emacs/lspmux-async.el)。
 
 配置按这个顺序叠，后面的字段盖过前面的：
 
@@ -27,9 +27,11 @@ Emacs 菜单在 [emacs/lspmux-async.el](emacs/lspmux-async.el)。`init-lsp.el` �
 
 ## Emacs 里怎么配
 
-eglot 拉起的进程始终是 `lspmux`。`eglot-server-programs` 只负责连上它。要叠上去的语言表写在 `iys/lspmux-config`，由 `iys/lspmux-contact` 放进 `initializationOptions.config`，和 `autoIndex` 一起送出。`nil` 表示不送，只用内置表和用户配置。
+`lspmux-client` 按项目根直接拉起 `lspmux`。要叠上去的语言表写在 `iys/lspmux-config`，加载 `init-lsp.el` 时复制到 `lspmux-client-config`，再放进 `initializationOptions.config`，和 `autoIndex` 一起送出。`nil` 表示不送，只用内置表和用户配置。
 
-plist 由 Emacs 编成 JSON：关键字去掉冒号变成字段名，向量变成数组，`t` 变成 `true`。空的服务器列表写 `[]`，不要写 `nil`。改完要 `M-x eglot-reconnect`（或重启 Emacs）；这项只在 `initialize` 时读一次。
+plist 由 Emacs 编成 JSON：关键字去掉冒号变成字段名，向量变成数组，`t` 变成 `true`。空的服务器列表写 `[]`，不要写 `nil`。改完要 `M-x lspmux-client-reconnect`（或重启 Emacs）；这项只在 `initialize` 时读一次。
+
+补全用 `C-M-i`，菜单默认不选中候选：`C-n` / `C-p` 选，`RET` 接受，未选中时 `RET` 换行，`TAB` 接受第一条。`gd` / `M-.` 定义，`gD` 类型定义，`gR` / `M-?` 引用，`C-c l a` code action，`C-c l R` rename，`C-c l f` / `F` 格式化，`C-c l n` / `p` / `l` 诊断跳转和列表。`C-c l h`、`I`、`L`、`S`、`T` 分别开关 document highlight、inlay hints、code lens、semantic tokens、folding；`C-c l TAB` 折叠光标所在范围。最后一个 buffer 关闭后，项目连接空闲 60 秒自动关闭，`lspmux-client-autoshutdown-delay` 可调。
 
 JavaScript、TypeScript、C/C++、Python、Go、Rust、CSS、HTML 都在内置表里，不写进 `iys/lspmux-config` 也会拉对应的服务器。只有要改 argv 或换掉某一路时才覆盖。`jdtls` 不在内置表里，也不要写进 Emacs。Emacs 配置会在多台机器之间同步；声明 `servers = ["jdtls"]` 会让这门语言被当成有服务器，没装 `jdtls` 的机器既不拉上游也不查 ctags。语言绑定和 argv 一起放用户配置，见下面的 Java 一节。
 
@@ -165,7 +167,7 @@ name = "typescript"
 argv = ["typescript-language-server", "--stdio"]
 ```
 
-Shell 已在内置表里：不拉语言服务器，`SPC f` 走 `shfmt`。`format` 是 stdin 进、stdout 出的 PATH argv，配了就盖过该语言上游自己的格式化。`servers = []` 表示不拉 LSP。eglot 的 `sh-mode` 默认 language id 是 `sh`，本配置显式设成 `shellscript`，所以两条都写了。要换格式化程序时再覆盖：
+Shell 已在内置表里：不拉语言服务器，`SPC f` 走 `shfmt`。`format` 是 stdin 进、stdout 出的 PATH argv，配了就盖过该语言上游自己的格式化。`servers = []` 表示不拉 LSP。`lspmux-client` 把 `sh-mode` / `bash-ts-mode` 显式映射到 `shellscript`，所以两条都写了。要换格式化程序时再覆盖：
 
 ```toml
 [[language]]

@@ -30,6 +30,8 @@
 | REQ-CLIENT-REQUESTS | MUST | 客户端回答 `workspace/configuration`（未配置的 section 回 `{}` 而不是 null）、`workspace/applyEdit`、`workspace/workspaceFolders`；未知服务器请求回空。 |
 | REQ-CLIENT-EDIT | MUST | rename、code action、formatting、rangeFormatting 和服务器发来的 WorkspaceEdit 都由客户端应用；文本编辑按倒序落点。 |
 | REQ-CLIENT-DIAG | MUST | `publishDiagnostics` 按 URI 存在 workspace 里，交给 flymake；诊断不阻塞按键。 |
+| REQ-CLIENT-FEATURES | MUST | Emacs 客户端提供 xref backend、imenu、document highlight、inlay hints、code lens、semantic tokens、folding range。lspmux 把对应请求路由到声明了能力的上游；多路上游的 inlay / code lens / folding 结果拼接。 |
+| REQ-CLIENT-IDLE | SHOULD | 最后一个 buffer 关闭后，按 `lspmux-client-autoshutdown-delay` 空闲计时；到点仍空闲则关闭该项目的 lspmux 连接。 |
 | REQ-EGLOT | — | 废弃，由 REQ-CLIENT 替代。 |
 | REQ-DIAG-NAV | SHOULD | Emacs 提供 flymake 诊断的下一条、上一条、列表包装命令；诊断来源仍是 `publishDiagnostics`。 |
 

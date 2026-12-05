@@ -9,11 +9,13 @@
 (require 'cl-lib)
 (require 'eldoc)
 (require 'flymake)
+(require 'imenu)
 (require 'jsonrpc)
 (require 'project)
 (require 'subr-x)
 (require 'url-parse)
 (require 'url-util)
+(require 'xref)
 
 (defgroup lspmux-client nil
   "lspmux 客户端。"
@@ -64,6 +66,61 @@
   :type 'boolean
   :group 'lspmux-client)
 
+(defcustom lspmux-client-enable-document-highlight t
+  "是否在光标处高亮 documentHighlight。"
+  :type 'boolean
+  :group 'lspmux-client)
+
+(defcustom lspmux-client-enable-imenu t
+  "托管 buffer 是否用 LSP documentSymbol 提供 imenu。"
+  :type 'boolean
+  :group 'lspmux-client)
+
+(defcustom lspmux-client-enable-inlay-hints t
+  "是否显示 inlay hints。"
+  :type 'boolean
+  :group 'lspmux-client)
+
+(defcustom lspmux-client-enable-code-lens nil
+  "是否显示 code lens。"
+  :type 'boolean
+  :group 'lspmux-client)
+
+(defcustom lspmux-client-enable-semantic-tokens nil
+  "是否应用 semantic tokens。"
+  :type 'boolean
+  :group 'lspmux-client)
+
+(defcustom lspmux-client-enable-folding t
+  "是否启用 LSP folding range。"
+  :type 'boolean
+  :group 'lspmux-client)
+
+(defcustom lspmux-client-autoshutdown t
+  "最后一个 buffer 关闭后是否在空闲后关闭项目连接。"
+  :type 'boolean
+  :group 'lspmux-client)
+
+(defcustom lspmux-client-autoshutdown-delay 60
+  "项目连接空闲多少秒后关闭。"
+  :type 'number
+  :group 'lspmux-client)
+
+(defface lspmux-client-highlight-face
+  '((t :inherit highlight))
+  "documentHighlight 的底色。"
+  :group 'lspmux-client)
+
+(defface lspmux-client-inlay-hint-face
+  '((t :inherit shadow))
+  "inlay hint 的颜色。"
+  :group 'lspmux-client)
+
+(defface lspmux-client-code-lens-face
+  '((t :inherit font-lock-comment-face))
+  "code lens 的颜色。"
+  :group 'lspmux-client)
+
 (defvar lspmux-client-config nil
   "叠到 lspmux 默认表上的配置，结构同 lspmux.toml。")
 
@@ -89,7 +146,10 @@
   process
   capabilities
   buffers
-  diagnostics)
+  diagnostics
+  upstream-caps
+  idle-timer
+  expected-shutdown)
 
 (defvar-local lspmux-client--workspace nil)
 (defvar-local lspmux-client--uri nil)
@@ -99,6 +159,42 @@
 (defvar-local lspmux-client--before-change nil)
 (defvar-local lspmux-client--flymake-report nil)
 (defvar-local lspmux-client--flymake-enabled nil)
+(defvar-local lspmux-client--highlight-overlays nil)
+(defvar-local lspmux-client--inlay-overlays nil)
+(defvar-local lspmux-client--code-lens-overlays nil)
+(defvar-local lspmux-client--semantic-overlays nil)
+(defvar-local lspmux-client--folding-overlays nil)
+(defvar-local lspmux-client--features-timer nil)
+(defvar lspmux-client-document-highlight-mode)
+(defvar lspmux-client-inlay-hints-mode)
+(defvar lspmux-client-code-lens-mode)
+(defvar lspmux-client-semantic-tokens-mode)
+(defvar lspmux-client-folding-mode)
+
+(defconst lspmux-client--semantic-faces
+  '(("namespace" . font-lock-constant-face)
+    ("type" . font-lock-type-face)
+    ("class" . font-lock-type-face)
+    ("enum" . font-lock-type-face)
+    ("interface" . font-lock-type-face)
+    ("struct" . font-lock-type-face)
+    ("typeParameter" . font-lock-type-face)
+    ("parameter" . font-lock-variable-name-face)
+    ("variable" . font-lock-variable-name-face)
+    ("property" . font-lock-variable-name-face)
+    ("enumMember" . font-lock-constant-face)
+    ("event" . font-lock-builtin-face)
+    ("function" . font-lock-function-name-face)
+    ("method" . font-lock-function-name-face)
+    ("macro" . font-lock-preprocessor-face)
+    ("keyword" . font-lock-keyword-face)
+    ("modifier" . font-lock-keyword-face)
+    ("comment" . font-lock-comment-face)
+    ("string" . font-lock-string-face)
+    ("number" . font-lock-constant-face)
+    ("regexp" . font-lock-string-face)
+    ("operator" . font-lock-builtin-face)
+    ("decorator" . font-lock-builtin-face)))
 
 (defconst lspmux-client-language-id-alist
   '((c-mode . "c")
@@ -202,6 +298,102 @@
             path))
       uri)))
 
+(defun lspmux-client--xref-location (location)
+  (let* ((uri (or (plist-get location :uri)
+                  (plist-get location :targetUri)))
+         (range (or (plist-get location :range)
+                    (plist-get location :targetSelectionRange)
+                    (plist-get location :targetRange)))
+         (start (plist-get range :start)))
+    (when (and uri start)
+      (when-let* ((path (ignore-errors (lspmux-client-uri-to-path uri))))
+        (let ((line (1+ (or (plist-get start :line) 0)))
+              (column (or (plist-get start :character) 0)))
+          (xref-make (format "%s:%d" (file-name-nondirectory path) line)
+                     (xref-make-file-location path line column)))))))
+
+(defun lspmux-client--xref-symbol (symbol)
+  (lspmux-client--xref-location (plist-get symbol :location)))
+
+(defun lspmux-client--xref-request (method &optional reference)
+  (when-let* ((conn (lspmux-client-current-connection)))
+    (let* ((params
+            (append
+             (list :textDocument (list :uri (lspmux-client-current-uri))
+                   :position (lspmux-client-pos-to-lsp-position))
+             (when reference
+               (list :context (list :includeDeclaration t)))))
+           (result (ignore-errors
+                     (lspmux-client-request
+                      conn method params :timeout 5))))
+      (delq nil
+            (mapcar #'lspmux-client--xref-location
+                    (cond ((vectorp result) (append result nil))
+                          ((and (listp result) (plist-get result :uri))
+                           (list result))
+                          (t nil)))))))
+
+(cl-defmethod xref-backend-identifier-at-point
+  ((_backend (eql lspmux-client)))
+  (thing-at-point 'symbol t))
+
+(cl-defmethod xref-backend-definitions
+  ((_backend (eql lspmux-client)) _identifier)
+  (lspmux-client--xref-request :textDocument/definition))
+
+(cl-defmethod xref-backend-references
+  ((_backend (eql lspmux-client)) _identifier)
+  (lspmux-client--xref-request :textDocument/references t))
+
+(cl-defmethod xref-backend-apropos
+  ((_backend (eql lspmux-client)) pattern)
+  (when-let* ((conn (lspmux-client-current-connection)))
+    (let ((result (ignore-errors
+                    (lspmux-client-request
+                     conn :workspace/symbol (list :query pattern)
+                     :timeout 5))))
+      (delq nil
+            (mapcar #'lspmux-client--xref-symbol
+                    (if (vectorp result) (append result nil) nil))))))
+
+(defun lspmux-client--xref-backend ()
+  (when (lspmux-client-current-connection)
+    'lspmux-client))
+
+(add-hook 'xref-backend-functions #'lspmux-client--xref-backend)
+
+(defun lspmux-client--imenu-item (item)
+  (let* ((name (plist-get item :name))
+         (location (plist-get item :location))
+         (uri (plist-get location :uri))
+         (range (or (plist-get item :selectionRange)
+                    (plist-get item :range)
+                    (plist-get location :range)))
+         (start (plist-get range :start))
+         (children (plist-get item :children)))
+    (when (and name start (or (null uri) (equal uri lspmux-client--uri)))
+      (let ((marker (lspmux-client-lsp-position-to-point start t)))
+        (if (and children (> (length children) 0))
+            (cons name
+                  (delq nil
+                        (mapcar #'lspmux-client--imenu-item
+                                (append children nil))))
+          (cons name marker))))))
+
+(defun lspmux-client-imenu ()
+  "用 LSP documentSymbol 生成 imenu。"
+  (when-let* ((conn (lspmux-client-current-connection)))
+    (let ((result (ignore-errors
+                    (lspmux-client-request
+                     conn :textDocument/documentSymbol
+                     (list :textDocument
+                           (list :uri (lspmux-client-current-uri)))
+                     :timeout 5))))
+      (when (vectorp result)
+        (delq nil
+              (mapcar #'lspmux-client--imenu-item
+                      (append result nil)))))))
+
 (defun lspmux-client--project-root ()
   (let ((project (project-current nil)))
     (file-name-as-directory
@@ -239,6 +431,41 @@
          (caps (and ws (lspmux-client--workspace-capabilities ws)))
          (value (and caps (plist-get caps cap))))
     (and value (not (eq value :json-false)))))
+
+(defun lspmux-client--note-upstream-caps (ws params)
+  (when ws
+    (let* ((server (plist-get params :server))
+           (caps (plist-get params :capabilities))
+           (languages (append (plist-get params :languageIds) nil)))
+      (dolist (language languages)
+        (puthash (cons language server) caps
+                 (lspmux-client--workspace-upstream-caps ws)))
+      (dolist (buffer (buffer-list))
+        (with-current-buffer buffer
+          (when (and (bound-and-true-p lspmux-client-mode)
+                     (eq lspmux-client--workspace ws)
+                     (member lspmux-client--language-id languages))
+            (lspmux-client--schedule-features)))))))
+
+(defun lspmux-client--upstream-caps-for-language (ws language)
+  (let (out)
+    (maphash (lambda (key caps)
+               (when (equal (car key) language)
+                 (push caps out)))
+             (lspmux-client--workspace-upstream-caps ws))
+    out))
+
+(defun lspmux-client--semantic-legend-for-language (ws language)
+  (let* ((caps-list (lspmux-client--upstream-caps-for-language ws language))
+         (legends
+          (delq nil
+                (mapcar
+                 (lambda (caps)
+                   (let ((provider (plist-get caps :semanticTokensProvider)))
+                     (and provider (plist-get provider :legend))))
+                 caps-list))))
+    (when (= (length legends) 1)
+      (car legends))))
 
 (defun lspmux-client--client-capabilities ()
   (list
@@ -289,6 +516,24 @@
                :hierarchicalDocumentSymbolSupport t
                :symbolKind
                (list :valueSet (vconcat (number-sequence 1 26))))
+         :codeLens (list :dynamicRegistration :json-false)
+         :inlayHint (list :dynamicRegistration :json-false)
+         :foldingRange
+         (list :dynamicRegistration :json-false :lineFoldingOnly t)
+         :semanticTokens
+         (list :dynamicRegistration :json-false
+               :requests (list :full t)
+               :tokenTypes
+               ["namespace" "type" "class" "enum" "interface" "struct"
+                "typeParameter" "parameter" "variable" "property"
+                "enumMember" "event" "function" "method" "macro" "keyword"
+                "modifier" "comment" "string" "number" "regexp" "operator"
+                "decorator"]
+               :tokenModifiers
+               ["declaration" "definition" "readonly" "static" "deprecated"
+                "abstract" "async" "modification" "documentation"
+                "defaultLibrary"]
+               :formats ["relative"])
          :codeAction
          (list :dynamicRegistration :json-false
                :codeActionLiteralSupport
@@ -333,6 +578,8 @@
         :initializationOptions (lspmux-client--initialization-options)))
 
 (defun lspmux-client--forget-workspace (ws)
+  (when-let* ((timer (lspmux-client--workspace-idle-timer ws)))
+    (cancel-timer timer))
   (when-let* ((conn (lspmux-client--workspace-conn ws)))
     (remhash conn lspmux-client--connections))
   (remhash (lspmux-client--workspace-root ws) lspmux-client--workspaces)
@@ -341,14 +588,20 @@
      (when (buffer-live-p buffer)
        (with-current-buffer buffer
          (when (eq lspmux-client--workspace ws)
-           (setq lspmux-client--workspace nil)))))
+           (setq lspmux-client--workspace nil))
+         (lspmux-client--clear-highlights)
+         (lspmux-client--clear-inlay-hints)
+         (lspmux-client--clear-code-lens)
+         (lspmux-client--clear-semantic-tokens)
+         (lspmux-client--clear-folding-ranges))))
    (lspmux-client--workspace-buffers ws)))
 
 (defun lspmux-client--on-shutdown (conn)
   (let ((ws (gethash conn lspmux-client--connections)))
     (when ws
       (lspmux-client--forget-workspace ws)
-      (unless lspmux-client--shutting-down
+      (unless (or lspmux-client--shutting-down
+                  (lspmux-client--workspace-expected-shutdown ws))
         (message "[lspmux] %s 已退出"
                  (lspmux-client--workspace-name ws))))))
 
@@ -372,7 +625,8 @@
               :name name
               :process process
               :buffers (make-hash-table :test 'equal)
-              :diagnostics (make-hash-table :test 'equal))))
+              :diagnostics (make-hash-table :test 'equal)
+              :upstream-caps (make-hash-table :test 'equal))))
     (let ((conn (make-instance
                  'jsonrpc-process-connection
                  :name name
@@ -488,6 +742,8 @@
       ('window/logMessage
        (when (<= (or (plist-get params :type) 4) 2)
          (message "[lspmux] %s" (plist-get params :message))))
+      ('lspmux/upstreamCapabilities
+       (lspmux-client--note-upstream-caps ws params))
       ('$/progress nil)
       ('telemetry/event nil)
       (_
@@ -609,12 +865,45 @@
        (list :settings (or lspmux-client-workspace-configuration
                            (make-hash-table :test 'equal)))))))
 
+(defun lspmux-client--cancel-autoshutdown (ws)
+  (when-let* ((timer (lspmux-client--workspace-idle-timer ws)))
+    (cancel-timer timer)
+    (setf (lspmux-client--workspace-idle-timer ws) nil)))
+
+(defun lspmux-client--shutdown-workspace (ws)
+  (when-let* ((conn (lspmux-client--workspace-conn ws))
+              (process (lspmux-client--workspace-process ws)))
+    (setf (lspmux-client--workspace-expected-shutdown ws) t)
+    (ignore-errors
+      (jsonrpc-request conn :shutdown nil :timeout 1))
+    (ignore-errors
+      (jsonrpc-notify conn :exit nil))
+    (ignore-errors (process-send-eof process))))
+
+(defun lspmux-client--schedule-autoshutdown (ws)
+  (when (and lspmux-client-autoshutdown ws)
+    (lspmux-client--cancel-autoshutdown ws)
+    (when (zerop (hash-table-count
+                  (lspmux-client--workspace-buffers ws)))
+      (setf (lspmux-client--workspace-idle-timer ws)
+            (run-with-timer
+             lspmux-client-autoshutdown-delay nil
+             (lambda ()
+               (when (and (hash-table-p
+                           (lspmux-client--workspace-buffers ws))
+                          (zerop (hash-table-count
+                                  (lspmux-client--workspace-buffers ws))))
+                 (setf (lspmux-client--workspace-idle-timer ws) nil)
+                 (let ((lspmux-client--shutting-down t))
+                   (lspmux-client--shutdown-workspace ws)))))))))
+
 (defun lspmux-client--did-open ()
   (let* ((ws lspmux-client--workspace)
          (conn (and ws (lspmux-client--workspace-conn ws)))
          (uri lspmux-client--uri)
          (text (buffer-substring-no-properties (point-min) (point-max))))
     (when (and conn uri)
+      (lspmux-client--cancel-autoshutdown ws)
       (setq lspmux-client--version 1
             lspmux-client--opened t)
       (puthash uri (current-buffer) (lspmux-client--workspace-buffers ws))
@@ -627,7 +916,8 @@
                        :version 1
                        :text text)))
         (error (message "[lspmux] didOpen: %s" (error-message-string err))))
-      (lspmux-client--send-configuration))))
+      (lspmux-client--send-configuration)
+      (lspmux-client--schedule-features))))
 
 (defun lspmux-client--did-close ()
   (when lspmux-client--opened
@@ -640,7 +930,9 @@
                           (list :textDocument (list :uri uri)))))
       (when (and ws uri)
         (remhash uri (lspmux-client--workspace-buffers ws))
-        (remhash uri (lspmux-client--workspace-diagnostics ws))))
+        (remhash uri (lspmux-client--workspace-diagnostics ws)))
+      (when ws
+        (lspmux-client--schedule-autoshutdown ws)))
     (setq lspmux-client--opened nil)))
 
 (defun lspmux-client--before-change (beg end)
@@ -663,7 +955,8 @@
                  (list :uri lspmux-client--uri
                        :version lspmux-client--version)
                  :contentChanges
-                 (vector (list :range range :text text)))))))))
+                 (vector (list :range range :text text))))))
+      (lspmux-client--schedule-features))))
 
 (defun lspmux-client--after-save ()
   (when (and lspmux-client--opened lspmux-client--workspace)
@@ -673,7 +966,8 @@
          conn :textDocument/didSave
          (list :textDocument (list :uri lspmux-client--uri)
                :text (buffer-substring-no-properties
-                      (point-min) (point-max))))))))
+                      (point-min) (point-max))))))
+    (lspmux-client--schedule-features)))
 
 (defun lspmux-client--markup (contents)
   (cond
@@ -739,6 +1033,365 @@
              :timeout lspmux-client-request-timeout)
             t)
         (error nil)))))
+
+(defun lspmux-client--clear-highlights ()
+  (mapc #'delete-overlay lspmux-client--highlight-overlays)
+  (setq lspmux-client--highlight-overlays nil))
+
+(defun lspmux-client--apply-highlights (highlights)
+  (lspmux-client--clear-highlights)
+  (dolist (highlight (append highlights nil))
+    (when-let* ((range (plist-get highlight :range)))
+      (pcase-let ((`(,beg . ,end) (lspmux-client-range-region range)))
+        (when (< beg end)
+          (let ((overlay (make-overlay beg end)))
+            (overlay-put overlay 'face 'lspmux-client-highlight-face)
+            (push overlay lspmux-client--highlight-overlays)))))))
+
+(defun lspmux-client-eldoc-highlight (_callback &rest _ignored)
+  (let ((conn (lspmux-client-current-connection))
+        (buffer (current-buffer)))
+    (when (and conn
+               (lspmux-client-capability-p conn :documentHighlightProvider))
+      (ignore-errors
+        (jsonrpc-async-request
+         conn :textDocument/documentHighlight
+         (list :textDocument (list :uri (lspmux-client-current-uri))
+               :position (lspmux-client-pos-to-lsp-position))
+         :success-fn
+         (lambda (highlights)
+           (when (buffer-live-p buffer)
+             (with-current-buffer buffer
+               (lspmux-client--apply-highlights highlights))))
+         :error-fn (lambda (&rest _) nil)
+         :timeout-fn #'ignore
+         :timeout lspmux-client-request-timeout))
+      nil)))
+
+(define-minor-mode lspmux-client-document-highlight-mode
+  "在光标处高亮同名符号。"
+  :lighter ""
+  :group 'lspmux-client
+  (if lspmux-client-document-highlight-mode
+      (add-hook 'eldoc-documentation-functions
+                #'lspmux-client-eldoc-highlight nil t)
+    (remove-hook 'eldoc-documentation-functions
+                 #'lspmux-client-eldoc-highlight t)
+    (lspmux-client--clear-highlights)))
+
+(defun lspmux-client--visible-range ()
+  (let ((window (get-buffer-window nil t)))
+    (if window
+        (list :start (lspmux-client-pos-to-lsp-position (window-start window))
+              :end (lspmux-client-pos-to-lsp-position (window-end window t)))
+      (list :start (lspmux-client-pos-to-lsp-position (point-min))
+            :end (lspmux-client-pos-to-lsp-position (point-max))))))
+
+(defun lspmux-client--json-true-p (value)
+  (and value (not (eq value :json-false))))
+
+(defun lspmux-client--inlay-label (label)
+  (cond
+   ((stringp label) label)
+   ((vectorp label)
+    (mapconcat (lambda (part) (or (plist-get part :value) ""))
+               (append label nil) ""))
+   (t "")))
+
+(defun lspmux-client--clear-inlay-hints ()
+  (mapc #'delete-overlay lspmux-client--inlay-overlays)
+  (setq lspmux-client--inlay-overlays nil))
+
+(defun lspmux-client--apply-inlay-hints (hints)
+  (lspmux-client--clear-inlay-hints)
+  (dolist (hint (append hints nil))
+    (let ((position (plist-get hint :position))
+          (label (lspmux-client--inlay-label (plist-get hint :label))))
+      (when (and position (not (string-empty-p label)))
+        (let* ((point (lspmux-client-lsp-position-to-point position))
+               (text (concat
+                      (if (lspmux-client--json-true-p
+                           (plist-get hint :paddingLeft))
+                          " " "")
+                      label
+                      (if (lspmux-client--json-true-p
+                           (plist-get hint :paddingRight))
+                          " " "")))
+               (overlay (make-overlay point point)))
+          (overlay-put overlay 'after-string
+                       (propertize text 'face 'lspmux-client-inlay-hint-face))
+          (when-let* ((tooltip (plist-get hint :tooltip)))
+            (overlay-put overlay 'help-echo
+                         (lspmux-client--inlay-label tooltip)))
+          (push overlay lspmux-client--inlay-overlays))))))
+
+(defun lspmux-client--refresh-inlay-hints ()
+  (when (and lspmux-client-inlay-hints-mode
+             (lspmux-client-current-connection))
+    (let ((conn (lspmux-client-current-connection))
+          (buffer (current-buffer))
+          (version lspmux-client--version))
+      (ignore-errors
+        (jsonrpc-async-request
+         conn :textDocument/inlayHint
+         (list :textDocument (list :uri (lspmux-client-current-uri))
+               :range (lspmux-client--visible-range))
+         :success-fn
+         (lambda (hints)
+           (when (and (buffer-live-p buffer)
+                      (with-current-buffer buffer
+                        (= version lspmux-client--version)))
+             (with-current-buffer buffer
+               (lspmux-client--apply-inlay-hints hints))))
+         :error-fn (lambda (&rest _) nil)
+         :timeout-fn #'ignore
+         :timeout lspmux-client-request-timeout)))))
+
+(define-minor-mode lspmux-client-inlay-hints-mode
+  "显示 LSP inlay hints。"
+  :lighter ""
+  :group 'lspmux-client
+  (if lspmux-client-inlay-hints-mode
+      (lspmux-client--refresh-inlay-hints)
+    (lspmux-client--clear-inlay-hints)))
+
+(defun lspmux-client--clear-code-lens ()
+  (mapc #'delete-overlay lspmux-client--code-lens-overlays)
+  (setq lspmux-client--code-lens-overlays nil))
+
+(defun lspmux-client--apply-code-lenses (lenses)
+  (lspmux-client--clear-code-lens)
+  (let ((conn (lspmux-client-current-connection)))
+    (dolist (lens (append lenses nil))
+      (when-let* ((command (plist-get lens :command))
+                  (title (plist-get command :title))
+                  (range (plist-get lens :range)))
+        (let* ((end (lspmux-client-lsp-position-to-point
+                     (plist-get range :end)))
+               (point (save-excursion
+                        (goto-char end)
+                        (line-end-position)))
+               (overlay (make-overlay point point))
+               (map (make-sparse-keymap)))
+          (define-key map [mouse-1]
+                      (lambda ()
+                        (interactive)
+                        (when conn
+                          (lspmux-client--execute-command conn command))))
+          (overlay-put overlay 'after-string
+                       (propertize (format " %s " title)
+                                   'face 'lspmux-client-code-lens-face))
+          (overlay-put overlay 'mouse-face 'highlight)
+          (overlay-put overlay 'local-map map)
+          (push overlay lspmux-client--code-lens-overlays))))))
+
+(defun lspmux-client--refresh-code-lens ()
+  (when (and lspmux-client-code-lens-mode
+             (lspmux-client-current-connection))
+    (let ((conn (lspmux-client-current-connection))
+          (buffer (current-buffer))
+          (version lspmux-client--version))
+      (ignore-errors
+        (jsonrpc-async-request
+         conn :textDocument/codeLens
+         (list :textDocument (list :uri (lspmux-client-current-uri)))
+         :success-fn
+         (lambda (lenses)
+           (when (and (buffer-live-p buffer)
+                      (with-current-buffer buffer
+                        (= version lspmux-client--version)))
+             (with-current-buffer buffer
+               (lspmux-client--apply-code-lenses lenses))))
+         :error-fn (lambda (&rest _) nil)
+         :timeout-fn #'ignore
+         :timeout lspmux-client-request-timeout)))))
+
+(define-minor-mode lspmux-client-code-lens-mode
+  "显示 LSP code lens。"
+  :lighter ""
+  :group 'lspmux-client
+  (if lspmux-client-code-lens-mode
+      (lspmux-client--refresh-code-lens)
+    (lspmux-client--clear-code-lens)))
+
+(defun lspmux-client--clear-folding-ranges ()
+  (mapc #'delete-overlay lspmux-client--folding-overlays)
+  (setq lspmux-client--folding-overlays nil))
+
+(defun lspmux-client--line-start (line)
+  (save-excursion
+    (save-restriction
+      (widen)
+      (goto-char (point-min))
+      (forward-line line)
+      (line-beginning-position))))
+
+(defun lspmux-client--line-end (line)
+  (save-excursion
+    (save-restriction
+      (widen)
+      (goto-char (point-min))
+      (forward-line line)
+      (line-end-position))))
+
+(defun lspmux-client--apply-folding-ranges (ranges)
+  (lspmux-client--clear-folding-ranges)
+  (add-to-invisibility-spec 'lspmux-fold)
+  (dolist (range (append ranges nil))
+    (let ((start-line (plist-get range :startLine))
+          (end-line (plist-get range :endLine)))
+      (when (and start-line end-line (< start-line end-line))
+        (let* ((beg (lspmux-client--line-start (1+ start-line)))
+               (end (lspmux-client--line-end end-line))
+               (overlay (make-overlay beg end)))
+          (overlay-put overlay 'lspmux-fold-start start-line)
+          (overlay-put overlay 'lspmux-fold-end end-line)
+          (push overlay lspmux-client--folding-overlays))))))
+
+(defun lspmux-client--refresh-folding-ranges ()
+  (when (and lspmux-client-folding-mode
+             (lspmux-client-current-connection))
+    (let ((conn (lspmux-client-current-connection))
+          (buffer (current-buffer))
+          (version lspmux-client--version))
+      (ignore-errors
+        (jsonrpc-async-request
+         conn :textDocument/foldingRange
+         (list :textDocument (list :uri (lspmux-client-current-uri)))
+         :success-fn
+         (lambda (ranges)
+           (when (and (buffer-live-p buffer)
+                      (with-current-buffer buffer
+                        (= version lspmux-client--version)))
+             (with-current-buffer buffer
+               (lspmux-client--apply-folding-ranges ranges))))
+         :error-fn (lambda (&rest _) nil)
+         :timeout-fn #'ignore
+         :timeout lspmux-client-request-timeout)))))
+
+(define-minor-mode lspmux-client-folding-mode
+  "使用 LSP folding range 折叠。"
+  :lighter ""
+  :group 'lspmux-client
+  (if lspmux-client-folding-mode
+      (lspmux-client--refresh-folding-ranges)
+    (lspmux-client--clear-folding-ranges)))
+
+(defun lspmux-client-fold-toggle ()
+  "折叠或展开光标所在的 LSP folding range。"
+  (interactive)
+  (let* ((line (1- (line-number-at-pos)))
+         (candidates
+          (delq nil
+                (mapcar
+                 (lambda (overlay)
+                   (let ((start (overlay-get overlay 'lspmux-fold-start))
+                         (end (overlay-get overlay 'lspmux-fold-end)))
+                     (and start end (<= start line) (<= line end)
+                          (cons (- end start) overlay))))
+                 lspmux-client--folding-overlays))))
+    (if (null candidates)
+        (message "没有可折叠的范围")
+      (let ((overlay (cdr (car (sort candidates
+                                     (lambda (a b) (< (car a) (car b))))))))
+        (if (overlay-get overlay 'invisible)
+            (overlay-put overlay 'invisible nil)
+          (overlay-put overlay 'invisible 'lspmux-fold))))))
+
+(defun lspmux-client--clear-semantic-tokens ()
+  (mapc #'delete-overlay lspmux-client--semantic-overlays)
+  (setq lspmux-client--semantic-overlays nil))
+
+(defun lspmux-client--apply-semantic-tokens (data legend)
+  (lspmux-client--clear-semantic-tokens)
+  (when (and (vectorp data) legend)
+    (let ((types (append (plist-get legend :tokenTypes) nil))
+          (line 0)
+          (start 0))
+      (cl-loop for i from 0 below (length data) by 5
+               for delta-line = (aref data i)
+               for delta-start = (aref data (1+ i))
+               for length = (aref data (+ i 2))
+               for type-index = (aref data (+ i 3))
+               do
+               (setq line (+ line delta-line)
+                     start (if (zerop delta-line)
+                               (+ start delta-start)
+                             delta-start))
+               (when-let* ((type (nth type-index types))
+                           (face (cdr (assoc type lspmux-client--semantic-faces))))
+                 (let* ((beg (lspmux-client-lsp-position-to-point
+                              (list :line line :character start)))
+                        (end (lspmux-client-lsp-position-to-point
+                              (list :line line :character (+ start length))))
+                        (overlay (make-overlay beg end)))
+                   (overlay-put overlay 'face face)
+                   (push overlay lspmux-client--semantic-overlays)))))))
+
+(defun lspmux-client--refresh-semantic-tokens ()
+  (when (and lspmux-client-semantic-tokens-mode
+             (lspmux-client-current-connection))
+    (let* ((conn (lspmux-client-current-connection))
+           (buffer (current-buffer))
+           (version lspmux-client--version)
+           (ws lspmux-client--workspace)
+           (legend (and ws
+                        (lspmux-client--semantic-legend-for-language
+                         ws lspmux-client--language-id))))
+      (if (null legend)
+          (lspmux-client--clear-semantic-tokens)
+        (ignore-errors
+          (jsonrpc-async-request
+           conn :textDocument/semanticTokens/full
+           (list :textDocument (list :uri (lspmux-client-current-uri)))
+           :success-fn
+           (lambda (response)
+             (when (and (buffer-live-p buffer)
+                        (with-current-buffer buffer
+                          (= version lspmux-client--version)))
+               (with-current-buffer buffer
+                 (lspmux-client--apply-semantic-tokens
+                  (plist-get response :data) legend))))
+           :error-fn (lambda (&rest _) nil)
+           :timeout-fn #'ignore
+           :timeout lspmux-client-request-timeout))))))
+
+(define-minor-mode lspmux-client-semantic-tokens-mode
+  "应用 LSP semantic tokens。"
+  :lighter ""
+  :group 'lspmux-client
+  (if lspmux-client-semantic-tokens-mode
+      (lspmux-client--refresh-semantic-tokens)
+    (lspmux-client--clear-semantic-tokens)))
+
+(defun lspmux-client--features-active-p ()
+  (or lspmux-client-inlay-hints-mode
+      lspmux-client-code-lens-mode
+      lspmux-client-semantic-tokens-mode
+      lspmux-client-folding-mode))
+
+(defun lspmux-client--refresh-features ()
+  (when lspmux-client-inlay-hints-mode
+    (lspmux-client--refresh-inlay-hints))
+  (when lspmux-client-code-lens-mode
+    (lspmux-client--refresh-code-lens))
+  (when lspmux-client-semantic-tokens-mode
+    (lspmux-client--refresh-semantic-tokens))
+  (when lspmux-client-folding-mode
+    (lspmux-client--refresh-folding-ranges)))
+
+(defun lspmux-client--schedule-features ()
+  (when (lspmux-client--features-active-p)
+    (when (timerp lspmux-client--features-timer)
+      (cancel-timer lspmux-client--features-timer))
+    (let ((buffer (current-buffer)))
+      (setq lspmux-client--features-timer
+            (run-with-idle-timer
+             0.3 nil
+             (lambda ()
+               (when (buffer-live-p buffer)
+                 (with-current-buffer buffer
+                   (lspmux-client--refresh-features)))))))))
 
 (defun lspmux-client--execute-command (conn command)
   (when-let* ((name (plist-get command :command)))
@@ -892,13 +1545,38 @@
     (ignore-errors (flymake-start)))
   (when lspmux-client-enable-eldoc
     (add-hook 'eldoc-documentation-functions
-              #'lspmux-client-eldoc-signature nil t)
+              #'lspmux-client-eldoc-signature nil t))
+  (when (or lspmux-client-enable-eldoc
+            lspmux-client-enable-document-highlight)
     (eldoc-mode 1))
+  (when lspmux-client-enable-document-highlight
+    (lspmux-client-document-highlight-mode 1))
+  (when lspmux-client-enable-inlay-hints
+    (lspmux-client-inlay-hints-mode 1))
+  (when lspmux-client-enable-code-lens
+    (lspmux-client-code-lens-mode 1))
+  (when lspmux-client-enable-semantic-tokens
+    (lspmux-client-semantic-tokens-mode 1))
+  (when lspmux-client-enable-folding
+    (lspmux-client-folding-mode 1))
+  (when lspmux-client-enable-imenu
+    (add-function :override (local 'imenu-create-index-function)
+                  #'lspmux-client-imenu))
   (lspmux-client--did-open)
   (run-hooks 'lspmux-client-managed-mode-hook))
 
 (defun lspmux-client--disable ()
   (lspmux-client--did-close)
+  (when (timerp lspmux-client--features-timer)
+    (cancel-timer lspmux-client--features-timer)
+    (setq lspmux-client--features-timer nil))
+  (lspmux-client-document-highlight-mode -1)
+  (lspmux-client-inlay-hints-mode -1)
+  (lspmux-client-code-lens-mode -1)
+  (lspmux-client-semantic-tokens-mode -1)
+  (lspmux-client-folding-mode -1)
+  (remove-function (local 'imenu-create-index-function)
+                   #'lspmux-client-imenu)
   (remove-hook 'before-change-functions #'lspmux-client--before-change t)
   (remove-hook 'after-change-functions #'lspmux-client--after-change t)
   (remove-hook 'after-save-hook #'lspmux-client--after-save t)

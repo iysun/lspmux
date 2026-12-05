@@ -925,6 +925,24 @@ async fn async_resolve_returns_to_origin() {
 }
 
 #[tokio::test]
+async fn upstream_capabilities_notification() {
+    let mut c = start(html_pair()).await;
+    handshake(&mut c).await;
+    let msg = c
+        .recv_until(|m| m.method() == Some("lspmux/upstreamCapabilities"))
+        .await;
+    let params = msg.params();
+    let languages: Vec<_> = params["languageIds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert_eq!(languages, ["html"]);
+    assert!(msg.params()["capabilities"].is_object());
+}
+
+#[tokio::test]
 async fn signature_help_takes_first_non_empty() {
     let mut c = start(snippet_html()).await;
     handshake(&mut c).await;

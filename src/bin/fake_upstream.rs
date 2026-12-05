@@ -104,6 +104,47 @@ async fn main() {
                         "activeParameter": 0
                     }),
                 ),
+                "textDocument/documentHighlight" => Rpc::response_ok(
+                    id,
+                    json!([{
+                        "range": {
+                            "start": { "line": 0, "character": 0 },
+                            "end": { "line": 0, "character": 5 }
+                        }
+                    }]),
+                ),
+                "textDocument/inlayHint" => Rpc::response_ok(
+                    id,
+                    json!([{
+                        "position": { "line": 0, "character": 5 },
+                        "label": format!(":{}", args.name),
+                        "kind": 1,
+                        "paddingLeft": true
+                    }]),
+                ),
+                "textDocument/codeLens" => Rpc::response_ok(
+                    id,
+                    json!([{
+                        "range": {
+                            "start": { "line": 0, "character": 0 },
+                            "end": { "line": 0, "character": 5 }
+                        },
+                        "command": {
+                            "title": format!("run {}", args.name),
+                            "command": "fake.run"
+                        }
+                    }]),
+                ),
+                "textDocument/foldingRange" => {
+                    Rpc::response_ok(id, json!([{ "startLine": 0, "endLine": 2 }]))
+                }
+                "textDocument/semanticTokens/full" => Rpc::response_ok(
+                    id,
+                    json!({
+                        "resultId": "1",
+                        "data": [0, 0, 5, 0, 0]
+                    }),
+                ),
                 "textDocument/completion" if args.completion => {
                     if args.delay_ms > 0 {
                         tokio::time::sleep(std::time::Duration::from_millis(args.delay_ms)).await;
@@ -217,6 +258,17 @@ fn initialize_result(args: &Args) -> Value {
         "declarationProvider": true,
         "referencesProvider": true,
         "signatureHelpProvider": { "triggerCharacters": ["(", ","] },
+        "documentHighlightProvider": true,
+        "inlayHintProvider": { "resolveProvider": false },
+        "codeLensProvider": { "resolveProvider": false },
+        "foldingRangeProvider": true,
+        "semanticTokensProvider": {
+            "legend": {
+                "tokenTypes": ["function"],
+                "tokenModifiers": []
+            },
+            "full": true
+        },
         "documentSymbolProvider": true,
     });
     if args.completion {
