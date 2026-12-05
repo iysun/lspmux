@@ -52,7 +52,7 @@ initialize 立刻应答。内置表覆盖 c/cpp/python/js/ts/html/css/go/rust。
 
 ### T8 — 自有 Emacs 客户端
 
-`emacs/lspmux-client.el` 直接拉起 lspmux，管项目连接、initialize、文档增量同步、诊断、workspace 请求、rename / code action / formatting / WorkspaceEdit。另有 xref backend、imenu、document highlight、inlay hints、code lens、semantic tokens、folding range，以及空闲项目连接自动关闭。`lspmux-async.el` 不再依赖 eglot，改用 `lspmux-client` 的连接和通知。配置不再加载 eglot。
+`emacs/lspmux-client.el` 直接拉起 lspmux，管项目连接、initialize、文档增量同步、诊断、workspace 请求、rename / code action / formatting / WorkspaceEdit。另有 xref backend、imenu、document highlight、inlay hints，以及空闲项目连接自动关闭。`lspmux-async.el` 不再依赖 eglot，改用 `lspmux-client` 的连接和通知。配置不再加载 eglot。
 
 ### T7 — tags 手动生成与缓存增量更新
 
