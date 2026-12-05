@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 use crate::document::ident_at;
 
@@ -95,6 +95,7 @@ impl Index {
     }
 
     /// 只加载已有缓存，不跑 ctags。`autoIndex` 为假时 didOpen 走这条。
+    /// 缓存过期也加载；之后 didSave 会按文件增量更新。
     pub fn hydrate_file(&mut self, path: &Path) {
         let Some(root) = content_root(path, &self.workspace) else {
             return;
@@ -102,18 +103,18 @@ impl Index {
         if self.indexed_roots.contains(&root) {
             return;
         }
-        if self.load_root_if_fresh(&root) {
+        if self.load_root(&root) {
             tracing::info!(root = %root.display(), "loaded tag index from cache");
             self.indexed_roots.insert(root);
         }
     }
 
-    /// 编辑器显式请求：给这个文件所在 content root 建索引。
+    /// 编辑器显式请求：给这个文件所在 content root 重新生成索引。
     pub fn index_now(&mut self, path: &Path) -> anyhow::Result<PathBuf> {
         let root = content_root(path, &self.workspace)
             .ok_or_else(|| anyhow::anyhow!("file is outside the workspace"))?;
         self.indexed_roots.remove(&root);
-        self.ensure_root(&root);
+        self.rebuild_root(&root)?;
         Ok(root)
     }
 
@@ -144,16 +145,32 @@ impl Index {
             tracing::info!(root = %root.display(), "loaded tag index from cache");
             return;
         }
-        match run_ctags_root(root) {
-            Ok(entries) => {
-                let n = entries.len();
-                self.ingest(entries);
-                self.save_root(root);
-                self.indexed_roots.insert(root.to_path_buf());
-                tracing::info!(root = %root.display(), n, "built tag index");
-            }
-            Err(err) => tracing::warn!(%err, root = %root.display(), "ctags root"),
+        if let Err(err) = self.rebuild_root(root) {
+            tracing::warn!(%err, root = %root.display(), "ctags root");
         }
+    }
+
+    fn rebuild_root(&mut self, root: &Path) -> anyhow::Result<()> {
+        let entries = run_ctags_root(root)?;
+        self.clear_root(root);
+        let n = entries.len();
+        self.ingest(entries);
+        self.save_root(root);
+        self.indexed_roots.insert(root.to_path_buf());
+        tracing::info!(root = %root.display(), n, "built tag index");
+        Ok(())
+    }
+
+    fn load_root(&mut self, root: &Path) -> bool {
+        let path = self.root_cache_path(root);
+        let Ok(bytes) = fs::read(&path) else {
+            return false;
+        };
+        let Ok(cache) = serde_json::from_slice::<RootCache>(&bytes) else {
+            return false;
+        };
+        self.ingest(cache.entries);
+        true
     }
 
     fn load_root_if_fresh(&mut self, root: &Path) -> bool {
@@ -174,6 +191,18 @@ impl Index {
         }
         self.ingest(cache.entries);
         true
+    }
+
+    fn clear_root(&mut self, root: &Path) {
+        let files: Vec<PathBuf> = self
+            .by_file
+            .keys()
+            .filter(|path| path.starts_with(root))
+            .cloned()
+            .collect();
+        for path in files {
+            self.remove_file(&path);
+        }
     }
 
     fn save_root(&self, root: &Path) {
@@ -215,6 +244,11 @@ impl Index {
     }
 
     fn replace_file(&mut self, path: &Path, entries: Vec<Entry>) {
+        self.remove_file(path);
+        self.ingest(entries);
+    }
+
+    fn remove_file(&mut self, path: &Path) {
         if let Some(old) = self.by_file.remove(path) {
             for e in old {
                 if let Some(list) = self.by_name.get_mut(&e.name.to_ascii_lowercase()) {
@@ -222,7 +256,6 @@ impl Index {
                 }
             }
         }
-        self.ingest(entries);
     }
 
     pub fn definition(&self, name: &str) -> Value {
@@ -794,9 +827,9 @@ fn fold_locations(upstream: Value, tags: &Value) -> Value {
         }
         let uri = loc_uri(&loc);
         let line = loc_span(&loc).map(|(start, _)| start);
-        let dup = out[upstream_len..].iter().any(|have| {
-            loc_uri(have) == uri && loc_span(have).map(|(start, _)| start) == line
-        });
+        let dup = out[upstream_len..]
+            .iter()
+            .any(|have| loc_uri(have) == uri && loc_span(have).map(|(start, _)| start) == line);
         if !dup {
             out.push(loc);
         }
@@ -1180,6 +1213,66 @@ mod tests {
         assert!(hover["contents"]["value"].as_str().unwrap().contains("foo"));
         let comps = idx.completion("fo");
         assert_eq!(comps["items"][0]["label"], "foo");
+    }
+
+    #[test]
+    fn hydrate_loads_stale_cache_without_ctags() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("proj");
+        fs::create_dir_all(&workspace).unwrap();
+        let src = workspace.join("a.c");
+        fs::write(&src, "int foo;\n").unwrap();
+        let cache_dir = dir.path().join("cache");
+        fs::create_dir_all(&cache_dir).unwrap();
+
+        let mut idx = Index::open(workspace.clone());
+        idx.cache_dir = cache_dir.clone();
+        idx.ingest(vec![Entry {
+            name: "foo".into(),
+            path: src.clone(),
+            line: 1,
+            kind: "variable".into(),
+            signature: None,
+        }]);
+        idx.save_root(&workspace);
+
+        let cache_path = idx.root_cache_path(&workspace);
+        let mut cache: RootCache = serde_json::from_slice(&fs::read(&cache_path).unwrap()).unwrap();
+        cache.mtimes.insert(src.to_string_lossy().into_owned(), 0);
+        fs::write(&cache_path, serde_json::to_vec(&cache).unwrap()).unwrap();
+
+        let mut loaded = Index::open(workspace);
+        loaded.cache_dir = cache_dir;
+        loaded.hydrate_file(&src);
+        assert!(
+            !loaded.definition("foo").is_null(),
+            "stale cache should hydrate"
+        );
+    }
+
+    #[test]
+    fn clear_root_drops_only_that_root() {
+        let mut idx = Index::default();
+        let root = PathBuf::from("/proj");
+        idx.ingest(vec![
+            Entry {
+                name: "foo".into(),
+                path: PathBuf::from("/proj/a.c"),
+                line: 1,
+                kind: "variable".into(),
+                signature: None,
+            },
+            Entry {
+                name: "bar".into(),
+                path: PathBuf::from("/other/b.c"),
+                line: 1,
+                kind: "variable".into(),
+                signature: None,
+            },
+        ]);
+        idx.clear_root(&root);
+        assert!(idx.definition("foo").is_null());
+        assert!(!idx.definition("bar").is_null());
     }
 
     #[test]

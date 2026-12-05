@@ -40,7 +40,8 @@
 
 | ID | 级别 | 陈述 |
 |----|------|------|
-| REQ-TAGS | MUST | 进程内引擎，不拉 ctags-lsp。`servers` 非空的语言不查索引。没声明服务器的语言（表里没有，或 `servers = []`）只查索引；`tags = false` 可以再关掉。索引只在用户缓存目录，不在仓库写 `tags` 文件，也没有 `tags` 子命令。范围是 workspace；其下多个项目根按 content root 切，第一次需要时再索引。不索引工具链 sysroot、依赖缓存，以及已经声明了服务器的语言的源文件。自动索引默认关，由 `initializationOptions.autoIndex`、工作区 `[ctags] autoIndex` 或请求 `lspmux/index` 打开。过期文件才跑 Universal Ctags；`didSave` 按文件增量。查询不调用 `ctags` / `readtags`。`workspace/symbol` 先取上游，再接索引里其余语言的项。诊断、references、rename、codeAction 不走索引。 |
+| REQ-TAGS | MUST | 进程内引擎，不拉 ctags-lsp。`servers` 非空的语言不查索引。没声明服务器的语言（表里没有，或 `servers = []`）只查索引；`tags = false` 可以再关掉。索引只在用户缓存目录，不在仓库写 `tags` 文件，也没有 `tags` 子命令。范围是 workspace；其下多个项目根按 content root 切，第一次需要时再索引。不索引工具链 sysroot、依赖缓存，以及已经声明了服务器的语言的源文件。自动索引默认关，只在 `initializationOptions.autoIndex` 或工作区 `[ctags] autoIndex` 为真时由 `didOpen` 建索引。查询不调用 `ctags` / `readtags`。`workspace/symbol` 先取上游，再接索引里其余语言的项。诊断、references、rename、codeAction 不走索引。 |
+| REQ-TAGS-MANUAL | MUST | `autoIndex` 为假时，`didOpen` 只加载已有缓存，缓存过期也加载；之后 `didSave` 对已加载的 root 按文件增量更新。`lspmux/index` 总是重新生成该 content root，并清掉该根下的旧项。 |
 
 `REQ-NO-TAGS` 废弃，由 REQ-TAGS 替代。
 

@@ -50,6 +50,10 @@ initialize 立刻应答。内置表覆盖 c/cpp/python/js/ts/html/css/go/rust。
 
 补全保留 `additionalTextEdits` 和 `command`，多上游按 `sortText` 排。菜单旁加文档面板，resolve 回来刷新。菜单默认不选中候选，`RET` 在未选中时换行、选中后才接受。合成能力公布 signature help，走 eglot 的异步 eldoc。新增 `lspmux/references`、`typeDefinition`、`implementation`、`declaration` 通知，Emacs 端接 xref 和跳转命令；诊断用 flymake 的 next/prev/list 包装。
 
+### T7 — tags 手动生成与缓存增量更新
+
+`autoIndex` 默认关，Emacs 不再按项目自动传 true。`didOpen` 只加载已有缓存，过期也加载；`didSave` 继续按文件增量更新已加载的 root。`lspmux/index` 改为强制重建该 content root，并清掉旧项。
+
 ### 配置分层与 Windows 启动
 
 四层配置：内置表、用户配置、编辑器 `initializationOptions.config`、工作区 toml。同名 server 整段替换。Java 不进内置表。Windows 按 shebang 和 PATHEXT 启动；`file:///D:/...` 收成盘符路径后再当格式化的工作目录。

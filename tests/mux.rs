@@ -586,6 +586,48 @@ async fn tags_index_request_without_autoindex() {
         .await;
     let arr = resp.result().and_then(Value::as_array).unwrap();
     assert!(!arr.is_empty(), "{resp:?}");
+
+    let new_text = "int other_fn(void) { return 2; }\n";
+    std::fs::write(&src, new_text).unwrap();
+    c.send(&Rpc::notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": { "uri": uri, "version": 2 },
+            "contentChanges": [{ "text": new_text }]
+        }),
+    ))
+    .await;
+    c.send(&Rpc::notify(
+        "textDocument/didSave",
+        json!({ "textDocument": { "uri": uri } }),
+    ))
+    .await;
+    c.send(&Rpc::request(
+        RequestId::Number(5),
+        "workspace/symbol",
+        json!({ "query": "other_fn" }),
+    ))
+    .await;
+    let resp = c
+        .recv_until(|m| m.is_response() && m.id() == Some(RequestId::Number(5)))
+        .await;
+    assert!(
+        !resp.result().and_then(Value::as_array).unwrap().is_empty(),
+        "{resp:?}"
+    );
+    c.send(&Rpc::request(
+        RequestId::Number(6),
+        "workspace/symbol",
+        json!({ "query": "widget_fn" }),
+    ))
+    .await;
+    let resp = c
+        .recv_until(|m| m.is_response() && m.id() == Some(RequestId::Number(6)))
+        .await;
+    assert!(
+        resp.result().and_then(Value::as_array).unwrap().is_empty(),
+        "{resp:?}"
+    );
 }
 
 fn fake_formatter() -> String {

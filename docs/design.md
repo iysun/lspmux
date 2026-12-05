@@ -152,9 +152,9 @@ Windows 上 `CreateProcess` 不查 `PATHEXT`，也不认 shebang。拉起前先�
 - Linux：`$XDG_CACHE_HOME/lspmux/indexes/<工作区根哈希>/`
 - Windows：`%LOCALAPPDATA%\lspmux\indexes/<哈希>/`
 
-启动时读进内存。清单显示某文件过期，或缓存不存在，才对它跑 Universal Ctags（JSON 输出）。`didSave` 只更新该文件。查询不调用 `ctags` 或 `readtags`。
+某个 content root 第一次需要时读进内存。缓存不存在或过期时，自动模式才跑 Universal Ctags 重建该 root；`didSave` 只对该文件跑 ctags。查询不调用 `ctags` 或 `readtags`。
 
-自动索引默认关。`initializationOptions.autoIndex` 或工作区 `[ctags] autoIndex` 为真时，`didOpen` 建索引。手动请求是 `lspmux/index`，参数 `{ "uri": "file://..." }`。
+自动索引默认关。`initializationOptions.autoIndex` 或工作区 `[ctags] autoIndex` 为真时，`didOpen` 建索引。为假时 `didOpen` 只加载已有缓存；缓存过期也加载，之后 `didSave` 继续按文件增量更新。手动请求是 `lspmux/index`，参数 `{ "uri": "file://..." }`；它总是重新生成该 content root，并清掉该根下的旧项。
 
 | 方法 | 有服务器 | 没有服务器 |
 |---|---|---|
